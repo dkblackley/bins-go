@@ -5,7 +5,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=20
+#SBATCH --cpus-per-task=15
 #SBATCH --mem=100G
 #SBATCH --time=0-06:00:00
 #SBATCH --constraint=amd
@@ -23,6 +23,7 @@ cd "$ROOT_DIR"
 #module load gnu9/9.3.0
 # pir_app finds libngt/libhnsw through its rpath; this also covers a pir_app built without go_env.sh
 export LD_LIBRARY_PATH="${NGT_PREFIX:-$HOME/opt/ngt-amd}/lib:${HNSW_PREFIX:-$HOME/opt/hnsw}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export GOMAXPROCS="${SLURM_CPUS_PER_TASK:-15}"   # Go threads = the CPUs slurm gave this task (CPUS in run_all.sh)
 
 
 # The grid lives in tree_sweep_grid.sh (shared with datasets/prep_tree.sh, which builds the artifacts).
@@ -155,7 +156,7 @@ PIR_PEAK_FILE="${OUT_DIR}/peak_anon.txt" bash "${ROOT_DIR}/measure_run.sh" "${OU
     --query-embed "$QUERY_EMBED" \
     --embed-dim "$embed_val" \
     --block-permutation "$BLOCK_PERMS" \
-    --pir-threads 16 \
+    --pir-threads "${SLURM_CPUS_PER_TASK:-15}" \
     $(sim_args) \
     $CACHE_ARGS > "$LOG_FILE" 2>&1 &
 run_pid=$!

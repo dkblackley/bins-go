@@ -591,6 +591,17 @@ pacmann_sim_model() {   # dataset -> "GB minutes"
         printf "%.0f %d\n", gb, m }'
 }
 
+# Real pacmann (run_all.sh, SIMULATE=0): fit to the real runs' peaks, 33 GB / 26 min on nq (2.68M docs) and
+# 62 GB / 46 min on fever (5.42M): ~10.6 KB/doc + 5 GB and ~7.5 min per million docs + 6. Pacmann logs no usage,
+# so there's no re-estimate after an OOM: x1.3 memory and x2.5 time (floor 1 h) of headroom instead.
+# msmarco (8.84M docs): ~128 GB, ~3 h.
+pacmann_real_model() {   # dataset -> "GB minutes"
+    awk -v n="$(dataset_docs "$1")" 'BEGIN {
+        gb = (5 + n * 10.6e-6) * 1.3; m = (6 + n * 7.5e-6) * 2.5
+        if (gb < 16) gb = 16; if (m < 60) m = 60
+        printf "%.0f %d\n", gb, m }'
+}
+
 # stdin: "dataset k bs dpb vec" per config -> stdout: the same + "GB minutes source missing" (missing = "-" if ready)
 # results folder of a bins config: the same name run_bins_low/high.slurm use (a metadata.json there = done)
 bins_out_dir() {   # dataset k bs dpb vec
