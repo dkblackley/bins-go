@@ -28,7 +28,8 @@ WORKFLOW (how this is meant to be used; for you or an agent picking this up late
 Configs are matched by (dataset, config, k). Per dataset (and per layout vec0 / vec1 / text): how many configs are
 rerun so far, mean / median change in MRR@10 and Recall@10, how many got better / worse, the best MRR@10 before and
 after, and the median ratio new / old of client storage, comm and WAN. Then, per MRR@10 target, the smallest client
-storage reaching it before and after among the matched configs (what the scale tables pick), and the biggest MRR@10 drops (worth a look: a
+storage with MRR@10 at the target (frozen_values.matching: +/- 0.005, else +/- 0.01) before and after among the matched configs (what
+the scale tables pick), and the biggest MRR@10 drops (worth a look: a
 drop means something besides the index changed, or a run is broken).
 
 No client storage filter (every run on both sides is compared). Writes figures/compare_bins_rerun_k<K>.md and a CSV
@@ -40,6 +41,7 @@ import csv
 import os
 import statistics as st
 
+import frozen_values as fv
 import globals as g
 import load_results
 import plot_utils as pu
@@ -91,7 +93,7 @@ def summary_row(label, pairs, n_old):
 
 
 def cheapest(runs, t):
-    ok = [r for r in runs if r['mrr'] >= t and pu.is_number(r.get('client_storage_mb'))]
+    ok = [r for r in fv.matching(runs, t, 'mrr')[0] if pu.is_number(r.get('client_storage_mb'))]
     return min(ok, key=lambda r: (r['client_storage_mb'], r['wan_time'])) if ok else None
 
 
@@ -126,7 +128,7 @@ def compare(old_dir=OLD_DIR, new_dir=NEW_DIR, k=g.K_MAIN, targets=(0.05, 0.10, 0
             if pairs:
                 out.append(summary_row(f'{g.DATASET_LABELS.get(d, d)} | {lay}', pairs, n_old))
 
-    out += ['', '## Smallest client storage reaching an MRR@10 target', '',
+    out += ['', f'## Smallest client storage at an MRR@10 target (± {fv.TOL:g}, else ± {fv.TOL_FALLBACK:g})', '',
             'As the scale tables pick them, over the matched configs only (so a half-finished rerun compares like '
             'with like).', '',
             '| Dataset | Target | Old config | Old MB (MRR@10) | New config | New MB (MRR@10) | New / old |',
@@ -139,7 +141,7 @@ def compare(old_dir=OLD_DIR, new_dir=NEW_DIR, k=g.K_MAIN, targets=(0.05, 0.10, 0
         for t in targets:
             a, b = cheapest(ro, t), cheapest(rn, t)
             cell = lambda r: (f'`{r["config"]}`', f'{r["client_storage_mb"]:,.1f} ({r["mrr"]:.3f})') if r else \
-                ('does not reach it', '-')
+                ('no config at it', '-')
             ca, cb = cell(a), cell(b)
             rat = b['client_storage_mb'] / a['client_storage_mb'] if a and b and a['client_storage_mb'] else None
             out.append(f'| {g.DATASET_LABELS.get(d, d)} | {t:.2f} | {ca[0]} | {ca[1]} | {cb[0]} | {cb[1]} | '

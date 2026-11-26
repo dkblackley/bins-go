@@ -9,8 +9,8 @@ Bar charts of the fixed-value comparisons, the same numbers as the tables in fig
 
 Targets, methods and datasets are rebuttal_final.FIXED_MRR / STORAGE_*; FIXED_MRR_FIGS says which get a figure
 (add 'fixed_mrr_hybrid' for the Tiptoe+Coeus table, left out by default). Bars are grouped by dataset, a bar per
-method; the y axis is the cost compared, with the better-direction arrow. A method that never reaches the target
-gets a hatched bar (UNREACHED_HATCH), a method with no runs an 'n/a'. Every value drawn is printed.
+method; the y axis is the cost compared, with the better-direction arrow. A method with no config at the target
+(within working_rebuttal.TOL) or no runs gets an 'n/a' instead of a bar. Every value drawn is printed.
 """
 
 import math
@@ -36,7 +36,6 @@ LOG = {'wan_time': True}       # log y per key (Coeus is ~100x slower than PILLA
 YLIM = {}                      # key -> (lo, hi) in the unit shown (GB for client storage), else fitted
 SHOW_VALUES = True
 VALUE_SIZE = 7
-UNREACHED_HATCH = '///'
 NA_TEXT = 'n/a'
 SCALE = {'client_storage_mb': (1 / 1024, 'Client Storage (GB)')}   # key -> (factor, axis label)
 TITLE = {'fixed_mrr': 'MRR@10 = {target:.2f}', 'storage': 'Client storage {s:g} GB'}
@@ -61,7 +60,7 @@ def _fmt(key, v):
     return rf.wr.f_s(v)
 
 
-def bars(ax, groups, methods, value, key, hatched=lambda m, gk: False):
+def bars(ax, groups, methods, value, key):
     """grouped bars: a slot per group, a bar per method; value(method, group) -> number in the unit shown or None"""
     width = GROUP_WIDTH / len(methods)
     drawn = []
@@ -74,7 +73,6 @@ def bars(ax, groups, methods, value, key, hatched=lambda m, gk: False):
                 continue
             c = g.METHOD_COLORS.get(m, '#777777')
             ax.bar(x, v, width=width * 0.9, color=c, edgecolor=_darker(c), linewidth=0.8,
-                   hatch=UNREACHED_HATCH if hatched(m, gk) else None,
                    label=g.METHOD_LABELS.get(m, rf.L(m)) if j == 0 else None)
             drawn.append((x, v))
     log = LOG.get(key) and all(v > 0 for _, v in drawn if v is not None)
@@ -119,7 +117,7 @@ def fixed_mrr_figure(R, key):
     for ax, c in zip(axes.flat, costs):
         f = SCALE.get(c, (1,))[0]
         val = lambda m, dd: picks[(m, dd)][0][c] * f if picks[(m, dd)][0] and pu.is_number(picks[(m, dd)][0].get(c)) else None
-        bars(ax, ds, ms, val, c, hatched=lambda m, dd: picks[(m, dd)][1] == '*')
+        bars(ax, ds, ms, val, c)
         ax.set_xticklabels([g.DATASET_LABELS.get(x, x) for x in ds])
     fig.suptitle(TITLE['fixed_mrr'].format(target=d['target']), fontsize=TITLE_SIZE)
     if LEGEND:

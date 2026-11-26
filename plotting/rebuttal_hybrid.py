@@ -27,9 +27,8 @@ its own values. Within one row of the headline only the method changes:
   WAN budget                 W = the lowest budget (0.1 s steps) under which all four have a run on that
                              dataset (--wan to choose one); each takes its best MRR@10 within W. A hybrid
                              counts its summed WAN.
-A score freeze with no value all four reach on a dataset uses the given T (or the value most of them reach):
-a method with no run at T but runs below it gets its highest-scoring run below T (marked ↓); a method whose runs
-are all above T shows "-". A WAN budget with no value all four reach is not shown ("no shared value"). Datasets
+A score freeze with no value all four have a run at on a dataset uses the given T (or the value most of them
+have a run at): a method with no run matching T shows "-" (never a run above or below the window). A WAN budget with no value all four reach is not shown ("no shared value"). Datasets
 where one of the methods has no runs at all are listed and skipped.
 Under each frozen score table: "picks merged", the hybrid of exactly the Tiptoe and Coeus configs that
 table picked (better of the two orders on MRR@10) -- it is not at T, it shows what merging those two gives.
@@ -217,6 +216,8 @@ def add_tiptoe_token(nd):
     n = 0
     for rs in nd.get('tiptoe', {}).values():
         for r in rs:
+            if r.get('preproc_included'):   # INCLUDE_PREPROC=1: load_results.include_preproc already added it
+                continue
             try:
                 meta = json.load(open(os.path.join(r['results_dir'], r['folder'], 'metadata.json')))
                 nq = r['num_queries']
@@ -270,22 +271,6 @@ def run_group(by, group, datasets, args, metric, target):
     if metric == 'wan':
         return fv._wan_freeze(by, group, datasets, 'mrr', target, args.wan_tol, fv.WAN_DP, 'budget')
     return fv.exact_freeze(by, group, datasets, metric, metric, target, args.tol, pick_by=args.pick_by)
-
-
-def fill_below(res, by, d, metric):
-    """score freeze: a method with no run at T (within the window) but runs below it gets its HIGHEST-scoring run
-    (= the best it can do; ties: lowest WAN), marked in res['below']; a method whose runs are all above T stays
-    missing. (Was the lowest-WAN run below T, which picked the weakest config, e.g. 0.06 on NQ for a method that
-    reaches 0.43.)"""
-    res['below'] = set()
-    t, steps = fv.rkey(res['value']), fv.rkey(res['tol'])
-    for (m, dd), p in res['picks'].items():
-        if p is None and dd == d:
-            lower = [r for r in by[m][d] if fv.rkey(r[metric]) < t - steps]
-            if lower:
-                res['picks'][(m, dd)] = min(lower, key=lambda r: (-fv.rkey(r[metric]), r[fv.COST_KEY]))
-                res['below'].add(m)
-    return res
 
 
 def pick_datasets(by, group, cands, metric, target, args):
@@ -364,8 +349,8 @@ def report(nd, args):
                 for t in (targets[metric] or [None]):
                     name = 'WAN budget' if metric == 'wan' else fv.SCORE_LABEL[metric]
                     _, res = pick_datasets(by, group, [d], metric, t, args)
-                    if res is None and metric != 'wan':   # T = the given / most shared value, others fall below
-                        res = fill_below(run_group(by, group, [d], args, metric, t), by, d, metric)
+                    if res is None and metric != 'wan':   # T = the given / most shared value, the others show '-'
+                        res = run_group(by, group, [d], args, metric, t)
                     if res is None:   # no value every method reaches: nothing shown
                         details += [f'#### {name}: no value that every method has a run at, not shown', '']
                         headline.append(f'| {D(d)} | {name}: no shared value | ' + ' | ' * len(cols))
@@ -380,22 +365,18 @@ def report(nd, args):
                                            f"{r2(mp['mrr'])} | {r2(mp['recall'])} | {r2(mp['wan_time'])} | "
                                            f"{r2(mp.get('lan_time'))} | {fv._f(mp.get('comm_kb'), '.1f')} | "
                                            f"{fv._f(mp.get('client_storage_mb'), '.1f')} | {mp['source']} |")
-                    below = res.get('below', set())
-                    if below:
-                        details.append(f"\n{', '.join(L(m) for m in sorted(below))}: no run at {fv._vt(res)}, so its "
-                                       "best (highest-scoring) run below it (marked ↓ in the headline)")
                     missing = [m for m in group if res['picks'][(m, d)] is None]
                     if missing:
-                        details.append(f"\n{', '.join(L(m) for m in missing)}: every run is above {fv._vt(res)}, none picked")
+                        details.append(f"\n{', '.join(L(m) for m in missing)}: no run at {fv._vt(res)}, none picked")
                     details += [''] + fv._summary(res, group, [d])[:1] + ['']
                     pk = res['picks']
-                    c = lambda m: cell(pk[(m, d)], res['kind']) + (' ↓' if m in below else '')
+                    c = lambda m: cell(pk[(m, d)], res['kind'])
                     headline.append(f"| {D(d)} | {freeze_title(res)} | "
                                     + ' | '.join([c(m) for m in BASE + [HYB]]
                                                  + [cell(mp, 'score') if res['kind'] == 'score' else '']
                                                  + [c(m) for m in pillars]) + ' |')
                     js[gname].append({'dataset': d, 'kind': res['kind'], 'match': res['match'], 'value': res['value'],
-                                      'tol': res['tol'], 'below': sorted(res.get('below', ())),
+                                      'tol': res['tol'],
                                       'picks': {m: (fv._row(pk[(m, d)]) if pk[(m, d)] else None) for m in group},
                                       'picks_merged': fv._row(mp) if mp else None})
         headline.append('')

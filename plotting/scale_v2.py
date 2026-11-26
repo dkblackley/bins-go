@@ -6,27 +6,30 @@ full 138M), PILLAR-Bin vs PILLAR-Tree vs PACMANN, at k=10.
     python scale_v2.py --mrr auto      # T computed (see below)
     python scale_v2.py --mrr 0.06 --bs 10000000
     FILTER_CLIENT_STORAGE=0 python scale_v2.py
-    python scale_v2.py --fixed         # fixed-config table instead (configs chosen at MRR@10 >= 0.10 on v1)
+    python scale_v2.py --fixed         # fixed-config table instead (configs chosen at MRR@10 = 0.10 +/- TOL on v1)
     python scale_v2.py --fixed 0.12 --use bins=vec0_bs10000000_dpb100_vb10_vr30_ib24
 
 --fixed: one config per method (PILLAR-Bin, PILLAR-Tree, PACMANN), the smallest client
-storage reaching MRR@10 >= 0.10 (FIXED_MRR) on MS MARCO v1 among the configs run at every
+storage with MRR@10 = 0.10 (FIXED_MRR) +/- TOL on MS MARCO v1 among the configs run at every
 size the method has runs at, kept unchanged at every size. Writes figures/scale_v2_fixed_k<K>.md
 and .json.
 
-First a compact paper table at MRR@10 >= T: N, |V|, PILLAR-Bin client storage,
+MRR@10 "at T" everywhere below = frozen_values.matching: within T +/- TOL (0.005, --tol),
+else +/- 0.01 (both on the raw score); never MRR@10 >= T.
+
+First a compact paper table at MRR@10 = T: N, |V|, PILLAR-Bin client storage,
 PACMANN client storage, ratio PACMANN / PILLAR-Bin.
 
 Then one markdown table, columns: corpus size N, vocabulary |V| (VocabSize from the
 Bin runs: the same Lucene analyser + stopword removal PILLAR-Bin indexes with),
 method, config, MRR@10, Recall@10, WAN s/query, comm KB/query, client MB. Rows:
   (a) best    each method's best-MRR@10 config per size (ties: lowest WAN)
-  (b) at T    each method's smallest-client-storage config with MRR@10 >= T (ties:
+  (b) at T    each method's smallest-client-storage config with MRR@10 at T (ties:
               lowest WAN). PILLAR-Bin is held at one bs across all sizes: the bs at
-              which every size with Bin runs reaches T, with the lowest total storage
-              summed over those sizes (or --bs). T = T_DEFAULT unless --mrr; with
-              --mrr auto, T = the largest 2-dp value every method reaches at every
-              size it has runs at = floor(min over (method, size) of the best MRR@10)
+              which every size with Bin runs has a config at T, with the lowest total
+              storage summed over those sizes (or --bs). T = T_DEFAULT unless --mrr; with
+              --mrr auto, T = the largest 2-dp value at which every method has a config
+              at every size it has runs at
 Then PILLAR-Bin's PIR databases per size for the configs in the table: rows x
 average row bytes (= DB bytes / rows; the BM25 DB has RealBinSize rows, the Vec DB
 of a vec0 run one row per stored doc) and the hint (= client storage), and the
@@ -44,6 +47,7 @@ import json
 import math
 import os
 
+import frozen_values as fv
 import globals as g
 import load_results
 import plot_utils as pu
@@ -54,7 +58,8 @@ SIZES = [('msmarco', 8_841_823), ('msmarco-v2-25m', 25_000_000), ('msmarco-v2-50
 METHODS = ['bins', 'tree', 'pacmann']
 DP = 2
 T_DEFAULT = 0.05   # MRR@10 target for the (b) rows; None = computed
-FIXED_MRR = 0.10   # --fixed: configs are chosen on MS MARCO v1 at MRR@10 >= this
+FIXED_MRR = 0.10   # --fixed: configs are chosen on MS MARCO v1 at MRR@10 = this +/- TOL
+TOL = fv.TOL       # MRR@10 match window, falling back to fv.TOL_FALLBACK (frozen_values.matching)
 
 
 def L(m):
@@ -82,13 +87,13 @@ def best(rs):
 
 
 def cheapest_at(rs, t):
-    """smallest client storage with MRR@10 >= t (ties: lowest WAN, then highest MRR)"""
-    ok = [r for r in rs if r['mrr'] >= t and pu.is_number(r.get('client_storage_mb'))]
+    """smallest client storage with MRR@10 at t +/- TOL (ties: lowest WAN, then highest MRR)"""
+    ok = [r for r in fv.matching(rs, t, 'mrr', TOL)[0] if pu.is_number(r.get('client_storage_mb'))]
     return min(ok, key=lambda r: (r['client_storage_mb'], r['wan_time'], -r['mrr'])) if ok else None
 
 
 def pick_bs(by_d, t):
-    """the Bin bs at which every size with Bin runs reaches t, lowest total storage; None if none does"""
+    """the Bin bs at which every size with Bin runs has a config at t, lowest total storage; None if none does"""
     sizes = [rs for rs in by_d.values() if rs]
     tot = {}
     for bs in {r['bs'] for rs in sizes for r in rs}:
@@ -131,7 +136,12 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
     have = [(m, d) for m in METHODS for d, _ in SIZES if bests[m][d]]
     missing = [(m, d) for m in METHODS for d, _ in SIZES if not bests[m][d]]
     limit = min(have, key=lambda md: bests[md[0]][md[1]]['mrr'])
-    t_auto = floor_dp(bests[limit[0]][limit[1]]['mrr'])
+    t_auto = None   # highest 2-dp T at which every (method, size) with runs has a matching config
+    for v in range(fv.rkey(bests[limit[0]][limit[1]]['mrr']) + 2, 0, -1):
+        if all(cheapest_at(by[m][d], v / 100) for m, d in have):
+            t_auto = v / 100
+            break
+    t_auto = t_auto if t_auto is not None else floor_dp(bests[limit[0]][limit[1]]['mrr'])
     t = target if target is not None else t_auto
     bs_auto = pick_bs(by['bins'], t)
     bs = bs if bs is not None else bs_auto
@@ -141,19 +151,19 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
 
     out = [f'# Scale: MS MARCO v1 -> v2 subsets (k={K})', '',
            f'T = **{t:.2f}** ' + (f'(given; computed would be {t_auto:.2f})' if target is not None else '(computed)') +
-           f'. Computed T = the largest 2-dp MRR@10 every method reaches at every size it has runs at; the limit is '
-           f'{L(limit[0])} at {g.DATASET_LABELS.get(limit[1], limit[1])} (best MRR@10 '
+           f'. Computed T = the largest 2-dp MRR@10 at which every method has a config (± {TOL:g}) at every size it has '
+           f'runs at; the lowest best MRR@10 is {L(limit[0])} at {g.DATASET_LABELS.get(limit[1], limit[1])} ('
            f'{bests[limit[0]][limit[1]]["mrr"]:.4f}).',
-           f'MRR>=T rows: the smallest client storage reaching T. PILLAR-Bin held at bs = **{fmt(bs, ",")}** '
+           f'MRR=T rows: the smallest client storage with MRR@10 at T ± {TOL:g}. PILLAR-Bin held at bs = **{fmt(bs, ",")}** '
            + (f'(given; automatic pick would be {fmt(bs_auto, ",")})' if bs != bs_auto else
-              '(automatic: every size reaches T, lowest total storage)') + '.',
+              '(automatic: every size has a config at T, lowest total storage)') + '.',
            f'Client storage filter: {"on" if g.FILTER_CLIENT_STORAGE else "off"}. '
            f'Runs per method/size: ' + '; '.join(
                f'{L(m)} ' + ', '.join(f'{nsize(n)} {len(by[m][d])}' for d, n in SIZES) for m in METHODS) + '.']
     if missing:
         out.append('Missing (no k=10 runs, left out of T): ' +
                    ', '.join(f'{L(m)} at {g.DATASET_LABELS.get(d, d)}' for m, d in missing) + '.')
-    out += ['', f'## Client storage at MRR@10 >= {t:.2f}', '',
+    out += ['', f'## Client storage at MRR@10 = {t:.2f} ± {TOL:g}', '',
             f'PILLAR-Bin at bs = {fmt(bs, ",")}; ratio = PACMANN / PILLAR-Bin.', '',
             '| Corpus size | Vocabulary size | PILLAR-Bin storage (MB) | PACMANN storage (MB) | Ratio |',
             '|---|---|---|---|---|']
@@ -170,9 +180,9 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
     rows_json = []
     for d, n in SIZES:
         for m in METHODS:
-            for label, r in (('best', bests[m][d]), (f'MRR>={t:.2f}', at[m][d])):
+            for label, r in (('best', bests[m][d]), (f'MRR={t:.2f}', at[m][d])):
                 if r is None:
-                    why = 'no runs' if not by[m][d] else f'does not reach {t:.2f}'
+                    why = 'no runs' if not by[m][d] else f'no config at {t:.2f} ± {TOL:g}'
                     out.append(f'| {nsize(n)} | {fmt(V[d], ",")} | {L(m)} | {label} | {why} | | | | | | |')
                     continue
                 out.append(f'| {nsize(n)} | {fmt(V[d], ",")} | {L(m)} | {label} | `{r["config"]}` | {fmt(r["mrr"])} | '
@@ -189,7 +199,7 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
             '| N | \\|V\\| | Row | Config | DB | Rows | Avg row bytes | DB (MB) | Hint (MB) |',
             '|---|---|---|---|---|---|---|---|---|']
     for d, n in SIZES:
-        for label, r in (('best', bests['bins'][d]), (f'MRR>={t:.2f}', at['bins'][d])):
+        for label, r in (('best', bests['bins'][d]), (f'MRR={t:.2f}', at['bins'][d])):
             if r is None:
                 continue
             for name, nrows, rb, db_mb, hint in bin_dbs(r):
@@ -202,7 +212,7 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
     base_d = SIZES[0][0]
     ratios = {}
     for m in METHODS:
-        for label, sel in (('best', bests), (f'MRR>={t:.2f}', at)):
+        for label, sel in (('best', bests), (f'MRR={t:.2f}', at)):
             for key, name in (('client_storage_mb', 'client storage'), ('wan_time', 'WAN')):
                 b = sel[m][base_d]
                 vals = []
@@ -230,18 +240,18 @@ def scale_v2(nd, target=T_DEFAULT, bs=None, write=True):
 
 
 def pick_fixed(by_d, f):
-    """the config with MRR@10 >= f on the base size (MS MARCO v1) and the smallest client storage there (ties: lowest
-    WAN), among the configs that also have runs at every other size this method has runs at"""
+    """the config with MRR@10 at f +/- TOL on the base size (MS MARCO v1) and the smallest client storage there (ties:
+    lowest WAN), among the configs that also have runs at every other size this method has runs at"""
     base = SIZES[0][0]
     others = [rs for d, rs in by_d.items() if d != base and rs]
-    ok = [r for r in by_d[base] if r['mrr'] >= f and pu.is_number(r.get('client_storage_mb'))
+    ok = [r for r in fv.matching(by_d[base], f, 'mrr', TOL)[0] if pu.is_number(r.get('client_storage_mb'))
           and all(any(o['config'] == r['config'] for o in rs) for rs in others)]
     r = min(ok, key=lambda r: (r['client_storage_mb'], r['wan_time'])) if ok else None
     return r['config'] if r else None
 
 
 def fixed_configs(nd, f=None, use=None, write=True):
-    """One config per method, chosen on MS MARCO v1 at MRR@10 >= f, followed unchanged to the larger corpora: how the
+    """One config per method, chosen on MS MARCO v1 at MRR@10 = f +/- TOL, followed unchanged to the larger corpora: how the
     cost of a fixed config grows with N, and what happens to its MRR@10."""
     f = FIXED_MRR if f is None else f
     use = use or {}
@@ -260,12 +270,12 @@ def fixed_configs(nd, f=None, use=None, write=True):
 
     out = [f'# Scale at a fixed config (k={K})', '',
            f'One config per method, chosen on MS MARCO v1 ({nsize(base_n)}) as the smallest client storage with '
-           f'MRR@10 >= {f:.2f} (among configs run at every size the method has runs at), then kept unchanged at '
+           f'MRR@10 = {f:.2f} ± {TOL:g} (among configs run at every size the method has runs at), then kept unchanged at '
            f'every size: MRR@10 may drop as N grows. Client storage filter: '
            f'{"on" if g.FILTER_CLIENT_STORAGE else "off"}.', '']
     for m in METHODS:
         out.append(f'- {L(m)}: ' + (f'`{cfg[m]}`' + (' (given)' if m in use else '') if cfg[m] else
-                                    f'no config reaches {f:.2f} on MS MARCO v1 and is run at every size'))
+                                    f'no config at {f:.2f} ± {TOL:g} on MS MARCO v1 that is run at every size'))
     out += ['', '## Client storage', '',
             'Ratio = PACMANN / PILLAR-Bin. In brackets: MRR@10.', '',
             '| Corpus size | Vocabulary size | PILLAR-Bin storage (MB) | PACMANN storage (MB) | Ratio |',
@@ -327,12 +337,14 @@ if __name__ == '__main__':
     ap.add_argument('--mrr', default=None, help=f'MRR@10 target T (default {T_DEFAULT}); "auto" = computed')
     ap.add_argument('--bs', type=int, help='hold PILLAR-Bin at this bs instead of the automatic pick')
     ap.add_argument('--fixed', nargs='?', type=float, const=FIXED_MRR, default=None, metavar='MRR',
-                    help=f'only the fixed-config table: one config per method, chosen on MS MARCO v1 at MRR@10 >= MRR '
+                    help=f'only the fixed-config table: one config per method, chosen on MS MARCO v1 at MRR@10 = MRR +/- TOL '
                          f'(default {FIXED_MRR}), followed unchanged across sizes')
     ap.add_argument('--use', action='append', default=[], metavar='METHOD=CONFIG',
                     help='with --fixed: use this config for a method instead of the automatic pick '
                          '(e.g. --use bins=vec0_bs10000000_dpb100_vb10_vr30_ib24); repeatable')
+    ap.add_argument('--tol', type=float, default=TOL, help='MRR@10 match window T +/- tol (falls back to +/- 0.01)')
     args = ap.parse_args()
+    TOL = args.tol
     target = T_DEFAULT if args.mrr is None else None if args.mrr == 'auto' else float(args.mrr)
     g.setup_logging()
     nd = load_results.load_results()

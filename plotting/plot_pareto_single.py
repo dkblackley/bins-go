@@ -31,6 +31,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 from matplotlib.lines import Line2D
 
+import confidence as ci
 import globals as g
 import load_results
 import plot_utils as pu
@@ -44,10 +45,11 @@ DATASETS = g.DATASETS   # one figure per dataset per entry of PAIRS (DATASETS=ne
 DATASET = DATASETS[0] if DATASETS else 'msmarco'   # default for plot_pareto_single() called by hand
 PAIRS = [               # (x key, y key): one figure each, run keys from load_results.py
     ('wan_time', 'answer_relevancy'),   # the paper figure (only runs with RAGAS scores have it)
+    ('wan_time', 'faithfulness'),
     ('wan_time', 'mrr'),
     ('wan_time', 'recall'),
-    ('client_storage_mb', 'mrr'),
-    ('comm_kb', 'mrr'),
+    # ('client_storage_mb', 'mrr'),
+    # ('comm_kb', 'mrr'),
 ]
 X_KEY, Y_KEY = PAIRS[0]  # the pair used when one isn't passed
 K = g.K_MAIN
@@ -145,6 +147,18 @@ PER_METHOD_MARKERS = False   # True takes each method's shape from g.METHOD_MARK
 MARKER_SIZE = 8         # in points: big enough to read the shape, not just the colour
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
+CI = True               # error bars: the confidence interval of each point's mean over the queries
+                        # (confidence.py; level / method are g.CI_LEVEL / g.CI_METHOD, 95% bootstrap).
+                        # Needs the per-query files in the run's folder: results*.json for MRR / Recall,
+                        # rag_ragas_*.csv for RAGAS. A point without them is drawn without a bar
+CI_METRICS = ('mrr', 'recall', 'faithfulness', 'answer_relevancy')   # the keys that get a bar, on
+                        # whichever axis they are plotted (the cost axes are measured, not sampled)
+CI_POINTS = 'solid'     # which markers get a bar: 'solid' (the frontier ones when POINTS is 'fade'),
+                        # or 'all' (the faded ones too)
+CI_WIDTH = 1.2          # bar line width, in points
+CI_CAPSIZE = 3          # cap width, in points (0 = no caps)
+CI_ALPHA = 0.9
+
 SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the spread of the
                         # data) are the same point: one marker, and no line drawn between them
 
@@ -420,6 +434,11 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
 
     pooled = [r for runs in per_method.values() for r in usable(runs)]
 
+    ci_keys = [key for key in (x_key, y_key) if CI and key in CI_METRICS]
+    if ci_keys:
+        ci.add_ci(pooled, ci_keys)
+        ci.report_missing()
+
     shown, faded, fronts = {}, {}, {}
     for method in g.METHOD_ORDER:
         name = f'{method}/{dataset}'
@@ -431,10 +450,10 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         on_front = on_frontier(runs, pooled if POINTS_AGAINST == 'global' else runs, x_key, y_key)
         shown[method] = runs if POINTS == 'all' else [r for r in runs if id(r) in on_front]
         faded[method] = [r for r in runs if id(r) not in on_front] if POINTS == 'fade' else []
-        for run in shown[method]:
-            pu.log.info("%-9s %-8s %-8s %s=%-10.4g %s=%-10.4g %s",
-                        'frontier' if id(run) in on_front else 'point', method,
-                        dataset, x_key, run[x_key], y_key, run[y_key], run['folder'])
+        for run in shown[method] + faded[method]:
+            pu.log.info("%-9s %-8s %-8s %s=%-10.4g %s=%-10.4g %s%s",
+                        'frontier' if id(run) in on_front else 'faded' if POINTS == 'fade' else 'point',
+                        method, dataset, x_key, run[x_key], y_key, run[y_key], run['folder'], ci.ci_text(run, ci_keys))
 
     every = [r for runs in shown.values() for r in runs]
     every += [r for runs in faded.values() for r in runs]
@@ -450,6 +469,10 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         return ax.plot([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
                        **kwargs)
 
+    def draw_ci(runs, color, alpha=CI_ALPHA):
+        ci.errorbars(ax, runs, x_key, y_key, ci_keys, color, xscale, yscale,
+                     width=CI_WIDTH, capsize=CI_CAPSIZE, alpha=alpha)
+
     if GLOBAL_FRONTIER:
         front = frontier(pooled, x_key, y_key, name=f'all/{dataset}')
         for run in front:
@@ -463,8 +486,11 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
     for method, runs in shown.items():
         color = g.METHOD_COLORS[method]
         if faded[method]:
+            if CI_POINTS == 'all':
+                draw_ci(faded[method], color, alpha=CI_ALPHA * DOMINATED_ALPHA)
             draw(faded[method], linestyle='none', alpha=DOMINATED_ALPHA,
                  **marker_style(method, MARKER_SIZE * DOMINATED_SIZE))
+        draw_ci(runs, color)
         # the line and the markers are drawn separately: the line follows the
         # method's frontier, the markers cover every config POINTS asks for, and
         # a frontier down to one point would only draw a stub of a line
@@ -473,8 +499,8 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
                  drawstyle=step_style(x_key) if STEP else 'default', zorder=2)
         draw(runs, linestyle='none', **marker_style(method))
 
-    setup_axis(ax, 'x', xspec, [r[x_key] * xscale for r in every])
-    setup_axis(ax, 'y', yspec, [r[y_key] * yscale for r in every])
+    setup_axis(ax, 'x', xspec, [r[x_key] * xscale for r in every] + ci.extent(every, x_key, xscale))
+    setup_axis(ax, 'y', yspec, [r[y_key] * yscale for r in every] + ci.extent(every, y_key, yscale))
     ax.tick_params(labelsize=TICK_SIZE)
     ax.grid(True, which='major')
 

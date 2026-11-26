@@ -69,8 +69,8 @@ BINS_FILTER = {}                 # e.g. {'vec': 1}: only single-DB bins runs
 #   base    stored unit for fmt='bytes': 'KB' (comm_kb) or 'MB' (client_storage_mb, db_size_mb)
 #   ticks   number of ticks, first and last on the ends of the axis; None = matplotlib's own
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt='time', log=True),
-    'lan_time':          dict(label='LAN Latency', fmt='time', log=True),
+    'wan_time':          dict(label='WAN Latency', fmt='time', log=False),
+    'lan_time':          dict(label='LAN Latency', fmt='time', log=False),
     'total_time':        dict(label='Computation', fmt='time', log=True),
     'maintenance_time':  dict(label='Preprocessing', fmt='time', log=True),
     'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
@@ -95,7 +95,7 @@ AXES = {
     ('msmarco', 'mrr'):               dict(lim=(0, 0.35)),
     ('msmarco', 'recall'):            dict(lim=(0, 0.62)),
     ('msmarco', 'wan_time'):          dict(lim=(0, 2.0)),        # seconds
-    ('msmarco', 'lan_time'):          dict(lim=(0, 0.75)),      # seconds
+    ('msmarco', 'lan_time'):          dict(lim=(0, 0.6)),      # seconds
     ('msmarco', 'client_storage_mb'): dict(lim=(0, 6 * 1024)),    # MB
 
     ('scifact', 'mrr'):               dict(lim=(0, 0.75)),
@@ -106,20 +106,20 @@ AXES = {
 
     ('nq', 'mrr'):                    dict(lim=(0, 0.55)),
     ('nq', 'recall'):                 dict(lim=(0, 0.78)),
-    ('nq', 'wan_time'):               dict(lim=(0, 2.5)),        # seconds
+    ('nq', 'wan_time'):               dict(lim=(0, 2.0)),        # seconds
     ('nq', 'lan_time'):               dict(lim=(0, 0.275)),      # seconds
     ('nq', 'client_storage_mb'):      dict(lim=(0, 1.0 * 1024)),    # MB
 
     ('msmarco-v2-25m', 'mrr'):               dict(lim=(0, 0.3)),
     ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.45)),
     ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0, 2.5)),        # seconds
-    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0, 1.5)),      # seconds
+    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0, 0.85)),      # seconds
     ('msmarco-v2-25m', 'client_storage_mb'): dict(lim=(0, 10 * 1024)),    # MB
 
     ('msmarco-v2-50m', 'mrr'):               dict(lim=(0, 0.21)),
     ('msmarco-v2-50m', 'recall'):            dict(lim=(0, 0.35)),
-    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0, 5)),        # seconds
-    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0, 2.5)),      # seconds
+    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0, 4)),        # seconds
+    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0, 1.75)),      # seconds
     ('msmarco-v2-50m', 'client_storage_mb'): dict(lim=(0, 14 * 1024)),    # MB
 }
 
@@ -195,6 +195,8 @@ LEGEND_STYLE = dict(handlelength=0.8, fontsize=12)
 FIG_NAME = 'dataset_costs_{dataset}'   # figures/<this>.pdf
 
 PRINT_FRONTIER = True     # print each panel's frontier points to the terminal
+PRINT_SHARES = True       # at the end, print how many global-frontier points each method holds
+                          # (per panel, per dataset, per cost, overall)
 WRITE_FILES = g.WRITE_TEXT_FILES   # also write them to figures/<name>_frontier.md (default off, see globals.py)
 LOG_POINTS = False        # log every point drawn with its folder (python load_results.py <folder>)
 
@@ -238,6 +240,7 @@ def frontier(runs, x_key, y_key):
 # ======================================================================
 
 _cache = {}
+_tally = []   # one row per (dataset, x_key, y_key, method): points on the global frontier and in total
 
 
 def method_runs(nested_data, dataset):
@@ -427,6 +430,8 @@ def draw_panel(ax, per_method, dataset, x_key, y_key):
         if edged:
             plot(edged, **style(method, outlined=True))
         drawn += solid + faded
+        _tally.append(dict(dataset=dataset, x_key=x_key, y_key=y_key, method=method,
+                           front=sum(id(r) in on_global for r in runs), points=len(runs)))
         if LOG_POINTS:
             for r in solid + faded:
                 pu.log.info("%-8s %-10s %s=%-10.4g %s=%-10.4g %s", method, dataset,
@@ -575,11 +580,66 @@ def print_frontier(dataset, fronts, fig_name):
     pu.log.info('saved %s', path)
 
 
+# ======================================================================
+# FRONTIER SHARES
+# ======================================================================
+
+def print_shares(tally):
+    """How many of the global-frontier points each method holds, as tables:
+    per panel, per dataset, per cost, per quality metric and overall.
+
+    A cell is `n (p%)`: n of the method's configs are on the global frontier, p% of that
+    group's frontier points. Groups add up the panels in them, so 'Tree 53% on FEVER' means
+    53% of all frontier points over FEVER's panels are Tree's. Ties (equal points from two
+    methods) are both on the frontier and counted for each."""
+    if not tally:
+        return
+    present = {t['method'] for t in tally}
+    methods = [m for m in (METHODS or g.METHOD_ORDER) if m in present]
+    mlabel = lambda m: g.METHOD_LABELS.get(m, m)
+    dlabel = lambda d: g.DATASET_LABELS.get(d, d)
+    xlabel = lambda k: axis_spec(k, None)['label']
+    ylabel = lambda k: g.label(k, K)
+
+    def table(title, head, keyfn, show_points=False):
+        groups = {}
+        for t in tally:
+            grp = groups.setdefault(keyfn(t), {'front': {}, 'points': 0})
+            grp['front'][t['method']] = grp['front'].get(t['method'], 0) + t['front']
+            grp['points'] += t['points']
+        cols = [*head, *map(mlabel, methods), 'Frontier'] + (['Points'] if show_points else [])
+        rows = []
+        for key, grp in groups.items():
+            total = sum(grp['front'].values())
+            cells = [f"{grp['front'].get(m, 0)} ({100 * grp['front'].get(m, 0) / total:.0f}%)" if total else '-'
+                     for m in methods]
+            rows.append([*key, *cells, str(total)] + ([str(grp['points'])] if show_points else []))
+        widths = [max(len(c), *(len(r[i]) for r in rows)) for i, c in enumerate(cols)]
+        line = lambda cells: '  '.join(c.ljust(w) if i < len(head) else c.rjust(w)
+                                      for i, (c, w) in enumerate(zip(cells, widths)))
+        print(f'\n{title}\n' + line(cols) + '\n' + '  '.join('-' * w for w in widths))
+        print('\n'.join(line(r) for r in rows))
+
+    print('\n' + '=' * 72 + '\nGLOBAL-FRONTIER SHARE: n on the frontier (share of the group\'s frontier points)')
+    table('Per panel', ['Dataset', 'Quality', 'Cost'],
+          lambda t: (dlabel(t['dataset']), ylabel(t['y_key']), xlabel(t['x_key'])), show_points=True)
+    table('By dataset (all panels of the dataset)', ['Dataset'], lambda t: (dlabel(t['dataset']),))
+    table('By cost (all datasets, all quality metrics)', ['Cost'], lambda t: (xlabel(t['x_key']),))
+    table('By quality metric (all datasets, all costs)', ['Quality'], lambda t: (ylabel(t['y_key']),))
+    table('By quality x cost (all datasets)', ['Quality', 'Cost'],
+          lambda t: (ylabel(t['y_key']), xlabel(t['x_key'])))
+    table('Overall', ['All'], lambda t: ('all panels',), show_points=True)
+
+
 def make_plots(nested_data, datasets=None, rows=None, cols=None, name=None):
     """One figure per dataset. Every argument defaults to the CONFIG value of the same name."""
     _cache.clear()
-    return [plot_dataset(nested_data, d, list(rows or ROWS), list(cols or COLS), name or FIG_NAME)
-            for d in (datasets or DATASETS)]
+    _tally.clear()
+    paths = [plot_dataset(nested_data, d, list(rows or ROWS), list(cols or COLS), name or FIG_NAME)
+             for d in (datasets or DATASETS)]
+    if PRINT_SHARES:
+        print_shares(_tally)
+    return paths
 
 
 if __name__ == '__main__':

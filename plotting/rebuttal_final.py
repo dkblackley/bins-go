@@ -9,10 +9,8 @@ written as ONE Markdown file that is meant to be pasted into an LLM:
 
 The file has two parts, split by a dashed line (SEPARATOR):
   1. RESULTS: the clean tables, numbers only (no configs, no selection notes). Paste this part.
-  2. DETAILS: what each number is (config, exact MRR@10, which selection tier was used, folder), for you.
-A fixed-MRR@10 pick that only gets within TOL under the target is shown as a plain number in part 1 (the detail is
-in part 2). A method that never reaches the target is marked UNREACHED_MARK in part 1 (MARK_UNREACHED = False drops
-the mark too).
+  2. DETAILS: what each number is (config, exact MRR@10, folder), for you.
+A method with no config at the target (within TOL) shows NO_MATCH_MARK in part 1.
 
 The same functions feed the figures (plot_best_mrr.py, plot_rebuttal_bars.py, plot_query_terms.py), so a bar is
 always the number in the table.
@@ -20,8 +18,8 @@ always the number in the table.
 Filters (defaults, see globals.py): simulated results only (g.ONLY_SIMULATED), runs whose client storage is >= the
 dataset's embedding DB are never loaded (g.FILTER_CLIENT_STORAGE, strict: g.KEEP_IF_ALL_DROPPED off) except on
 SciFact (g.CLIENT_FILTER_EXEMPT), runs with MRR@10 < 0.01 ignored (working_rebuttal.MIN_MRR).
-Selection at a fixed MRR@10 is working_rebuttal.pick(): MRR@10 (rounded down to 2 dp) >= T, then the lowest
-PICK cost; if none, within TOL below T; if none, the highest-MRR@10 config (UNREACHED).
+Selection at a fixed MRR@10 is working_rebuttal.pick(): MRR@10 within T +/- TOL (0.005), else within the +/- 0.01
+fallback (frozen_values.matching), then the lowest PICK cost; if none, no number (never a config above or below).
 """
 
 import argparse
@@ -54,7 +52,7 @@ BEST_METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']
 NONPRIVATE = [('BM25', 'BM25'), ('Dense', 'Exact dense'), ('HybridRRF', 'Fused hybrid')]
 
 # Fixed-MRR@10 tables: one table (and one bar figure) each. 'pick' = what "cheapest" means among the configs
-# reaching the target; 'costs' = the columns shown. The Tiptoe+Coeus hybrid ('hybrid') appears in ONE table only.
+# matching the target (within working_rebuttal.TOL); 'costs' = the columns shown. The Tiptoe+Coeus hybrid ('hybrid') appears in ONE table only.
 FIXED_MRR = {
     'fixed_mrr_bin':  dict(title='WAN latency at fixed MRR@10', target=0.10, pick='wan_time', costs=['wan_time'],
                            methods=['bins', 'pacmann', 'tiptoe', 'coeus'], datasets=MAIN4),
@@ -69,7 +67,7 @@ FIXED_MRR = {
                   methods=['pacmann', 'bins', 'tree'], datasets=SCALE_SIZES),
 }
 
-# Fixed config across corpus sizes: one config per method, the smallest client storage reaching FIXED_CONFIG_MRR on
+# Fixed config across corpus sizes: one config per method, the smallest client storage at FIXED_CONFIG_MRR (± TOL) on
 # FIXED_CONFIG_BASE among the configs run at every size the method has runs at (scale_v2.pick_fixed), kept unchanged.
 # FIXED_CONFIG_USE = {'bins': 'vec0_bs1000000_dpb50_vb10_vr10_ib24'} forces a config.
 FIXED_CONFIG_MRR = 0.10
@@ -100,8 +98,7 @@ DOCFETCH_DATASETS = ['scifact', 'nq', 'fever', 'msmarco']
 
 MB_PER_GB = 1024           # ClientStorageMB is MiB, so 1024 gives GiB. The posted rebuttal's GB columns used 1000
                            # (4,677 MB -> 4.7 GB); set 1000 to match them. Also used for the fixed-storage targets
-MARK_UNREACHED = True
-UNREACHED_MARK = '†'
+NO_MATCH_MARK = '—'
 SEPARATOR = '- ' * 40
 OUT = os.path.join(g.FIGURE_DIR, 'rebuttal_final.md')
 # ================================================================================================= end CONFIG
@@ -142,8 +139,7 @@ def describe(run):
     return ', '.join(bits)
 
 
-FLAG_TEXT = {'': 'reaches the target', '~': 'within TOL below the target (closest config, shown as a plain number)',
-             '*': 'NEVER reaches the target: its highest-MRR@10 config', 'pending': 'no runs'}
+FLAG_TEXT = {'': 'matches the target', 'no match': 'no config within TOL of the target', 'pending': 'no runs'}
 
 
 class Result:
@@ -219,21 +215,19 @@ def fixed_mrr(R, key, spec=None):
     def cell(m, d, c):
         run, flag = picks[(m, d)]
         if run is None:
-            return 'n/a'
-        mark = UNREACHED_MARK if MARK_UNREACHED and flag == '*' else ''
-        return cost(run.get(c), c) + mark
+            return NO_MATCH_MARK if flag == 'no match' else 'n/a'
+        return cost(run.get(c), c)
 
     head = ['Method'] + [f'{D(d)} {COST_HEAD.get(c, c)}' for d in ds for c in costs]
     rows = [[L(m)] + [cell(m, d, c) for d in ds for c in costs] for m in ms]
     res.clean = md(head, rows)
-    unreached = [(m, d) for (m, d), (_, f) in picks.items() if f == '*']
-    if unreached and MARK_UNREACHED:
-        res.clean += ['', f'{UNREACHED_MARK} = no configuration reaches MRR@10 {t:.2f}; its highest-MRR@10 '
-                          'configuration is shown.']
-    res.clean += ['', 'n/a = not run.'] if any(picks[p][0] is None for p in picks) else []
-    res.details = [f"Rule: MRR@10 (rounded down to 2 dp) >= {t:.2f}, lowest {spec['pick']}; else within "
-                   f"{wr.TOL:.2f} below; else the highest MRR@10."] + \
-                  [f'- {D(d)}, {L(m)}: {FLAG_TEXT[picks[(m, d)][1]]}; {describe(picks[(m, d)][0])}'
+    if any(f == 'no match' for _, f in picks.values()):
+        res.clean += ['', f'{NO_MATCH_MARK} = no configuration with MRR@10 {t:.2f} ± {fv.fallback_for(wr.TOL) or wr.TOL:g}.']
+    res.clean += ['', 'n/a = not run.'] if any(f == 'pending' for _, f in picks.values()) else []
+    res.details = [f"Rule: MRR@10 within {t:.2f} ± {wr.TOL:g}, else ± {fv.fallback_for(wr.TOL) or wr.TOL:g} "
+                   f"(frozen_values.matching), lowest {spec['pick']}."] + \
+                  [f"- {D(d)}, {L(m)}: {FLAG_TEXT.get(picks[(m, d)][1], 'matches only within the fallback window')}; "
+                   f"{describe(picks[(m, d)][0])}"
                    for d in ds for m in ms]
     hyb = [f'- Tiptoe+Coeus on {D(d)}: {R.hyb_status[d]}' for d in ds if 'hybrid' in ms and d in R.hyb_status]
     res.details += hyb
@@ -245,7 +239,7 @@ def fixed_config(nested, R, f=None, methods=None, use=None):
     f = FIXED_CONFIG_MRR if f is None else f
     methods, use = methods or FIXED_CONFIG_METHODS, use if use is not None else FIXED_CONFIG_USE
     res = Result('fixed_config', f'Client storage of one fixed configuration as the corpus grows '
-                                 f'(configs reach MRR@10 {f:.2f} on {D(SCALE_SIZES[0])})')
+                                 f'(configs at MRR@10 {f:.2f} ± {sv.TOL:g} on {D(SCALE_SIZES[0])})')
     by = {m: {d: sv.runs(nested, m, d) for d in SCALE_SIZES} for m in methods}
     sv_sizes = sv.SIZES
     sv.SIZES = [(d, n) for d, n in sv.SIZES if d in SCALE_SIZES]   # pick_fixed reads SIZES[0] as the base

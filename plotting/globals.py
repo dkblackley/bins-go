@@ -76,6 +76,9 @@ INCLUDE_VEC0_SWEEP = os.environ.get('INCLUDE_VEC0_SWEEP', '1') != '0'
 # the query-term sweep (bins_vec0_..._ib<I>_mt<N>: -maxTerms N, run_bins_*.slurm add_maxterms_sweep) is an ablation, not
 # more PILLAR-Bin configs: skipped unless INCLUDE_MAXTERMS=1 (query_terms_table.py turns it on for itself)
 INCLUDE_MAXTERMS = os.environ.get('INCLUDE_MAXTERMS', '0') == '1'
+# the -text mode PILLAR-Bin runs (bins_text_*: compressed doc text in one DB, client BM25 re-rank, loaded as vec=2):
+# False skips them in load_results.py, True loads them as more 'bins' configs
+INCLUDE_TEXT_BINS = False
 # Methods left out of every client-storage comparison: their client_storage_mb is set to NaN at load time (the reported
 # value stays in client_storage_mb_reported), so any plot or table with client storage on an axis skips them and every
 # other metric keeps them. Tiptoe (centroids only: 0.001-17 MB; it downloads a 35-42 MB token per query instead) and
@@ -121,6 +124,8 @@ EMBED_DB_MB = {
 # PILLAR-Tree the per-stage refresh counts every tree run records (Stage<N>TotalPreProc x Stage<N>DBSizeInBytesMB).
 # Older PILLAR-Bin / PACMANN runs recorded no count: PREPROC_MISSING='drop' (default) leaves them out so no method is
 # compared with its refreshes against one without; 'keep' keeps them online-only (and logs how many).
+# Tiptoe: INCLUDE_PREPROC=1 also adds its per-query token's WAN / LAN (TiptoeOffline*Time); the token's bytes are
+# always in its comm_kb. Coeus has no offline phase.
 INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '0') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
 FIGURE_DIR = os.path.join(_HERE, 'figures')
@@ -133,6 +138,32 @@ WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only 
 # next to bins-go; DATASETS_ROOT / TREE_DATA_DIR override.
 DATASETS_ROOT = os.environ.get('DATASETS_ROOT', os.path.normpath(os.path.join(_HERE, '../../../../datasets')))
 TREE_DATA_DIR = os.environ.get('TREE_DATA_DIR', os.path.normpath(os.path.join(_HERE, '../data')))
+# The qrels each dataset's MRR / Recall were computed with (main.go GetDatasets, baselines/common.py), relative to
+# DATASETS_ROOT. A dataset not listed uses the generic layout <dataset>/qrels/test.tsv (nq, fever, msmarco-v2, ...).
+QRELS_FILES = {
+    'msmarco':        'msmarco/qrels/qrels.dev.tsv',
+    'scifact':        'scifact/qrels/test.tsv',
+    'nq':             'nq/qrels/test.tsv',
+    'fever':          'fever/qrels/test.tsv',
+    'msmarco-v2':     'msmarco-v2/qrels/test.tsv',
+    'msmarco-v2-25m': 'msmarco-v2-25m/qrels/test.tsv',
+    'msmarco-v2-50m': 'msmarco-v2-50m/qrels/test.tsv',
+}
+
+# Confidence intervals of the quality metrics (confidence.py), over the queries: each run's MRR / Recall / RAGAS
+# score is a mean of per-query scores (results_reRank.json + qrels, rag_ragas_*.csv), and the CI says how much that
+# mean would move with another sample of queries. CI_METHOD 'bootstrap' (percentile, CI_BOOT resamples) or 't'
+# (Student t on the per-query standard error).
+CI_LEVEL = float(os.environ.get('CI_LEVEL', '0.95'))
+CI_METHOD = os.environ.get('CI_METHOD', 'bootstrap')
+CI_BOOT = int(os.environ.get('CI_BOOT', '2000'))
+CI_SEED = 0
+CI_MISMATCH_TOL = 5e-3   # recomputed mean vs metadata.json; bigger gaps are logged (wrong qrels, partial RAGAS CSV)
+
+# RAGAS scores: runs scored on every query write faithfulness / answer_relevancy; runs scored only on the seeded
+# 1000-query sample (rag-eval LIMIT=1000) write faithfulness_q1000 / answer_relevancy_q1000. With this on, a run
+# with no full-set score falls back to its sample score (run['rag_sample'] = True); RAGAS_SAMPLE_FALLBACK=0 leaves it NaN.
+RAGAS_SAMPLE_FALLBACK = os.environ.get('RAGAS_SAMPLE_FALLBACK', '1') != '0'
 # Non-private baselines (baselines.py writes <dataset>_k<k>.json): searched in these folders
 BASELINES_DIRS = [d for d in os.environ.get('BASELINES_DIRS', os.pathsep.join([
     os.path.join(_HERE, '../baselines_out'), os.path.join(_HERE, '../baselines'),
@@ -168,7 +199,7 @@ METHOD_ORDER = ['bins'] + TEXT_BINS + ['tree', 'pacmann'] + EXTRA_BASELINES   # 
 METHOD_LABELS = {'bins': 'PILLAR-Bin', 'bins-text': 'PILLAR-Bin (text)', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN',
                  'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
 METHOD_COLORS = {'bins': '#009E73', 'bins-text': '#000000', 'tree': '#E69F00', 'pacmann': '#0072B2',
-                 'coeus': '#D55E00', 'tiptoe': '#CC79A7'}
+                 'coeus': '#111111', 'tiptoe': '#CC79A7'}
 # Okabe-Ito has 8 colours, so the baselines reuse ones from elsewhere that never
 # share a figure with a method comparison: Coeus = VEC_COLORS[0] (bins-only
 # plots), Tiptoe = DATASET_COLORS['msmarco']. Sky blue (#56B4E9) is left out
@@ -207,7 +238,8 @@ def _parse_datasets(text):
 #   DATASETS=new python main.py              nq, fever and the three MS MARCO v2 sizes
 #   DATASETS=nq,msmarco-v2-25m python main.py
 #   DATASETS=all python main.py              (groups: paper, new, v2, all; mix them with names)
-DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
+# DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
+DATASETS = _parse_datasets(os.environ.get('DATASETS', 'scifact,msmarco'))
 
 DATASET_LABELS = {'msmarco': 'MS MARCO', 'scifact': 'SciFact', 'nq': 'NQ', 'fever': 'FEVER',
                   'dbpedia-entity': 'DBPedia', 'msmarco-v2-25m': 'MS MARCO v2 (25M)',

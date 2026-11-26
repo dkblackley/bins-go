@@ -35,6 +35,25 @@ copying, and it goes:
    best Recall (C5). Duplicates are dropped and the list is topped up from the
    envelope by descending E, so you always get N configs when N exist.
 
+OTHER STRATEGIES (STRATEGY / env SELECT=...)
+-------------------------------------------
+'knee' is the procedure above. Its weak spots on a big sweep: the C4/C5
+'best MRR/Recall' picks ignore cost (often far off the frontier), min-max E
+depends on the worst config in the pool, and the top-up clusters at the
+expensive end. The alternatives below pick ONLY points on the method's own
+(cost, E) envelope and spread them over the cost range, with E the plain mean
+of MRR and Recall (no pool-dependent normalisation). Both first drop configs
+below QUALITY_FLOOR x the method's best E (degenerate operating points, e.g.
+an MRR of 0), and both are applied identically to every method.
+
+  'strata'       split the envelope's log-cost range into N equal-width
+                 strata, take the most effective config in each; empty strata
+                 are refilled by farthest-point sampling in (log cost, E).
+  'hypervolume'  the N envelope points maximising the 2-D hypervolume in
+                 normalised (log cost, E), reference point (1.1, -0.1): the
+                 standard hypervolume subset selection of multi-objective
+                 optimisation (Auger et al. 2009), solved exactly by DP.
+
 COST
 ----
 The paper uses PIR calls per query. That count isn't in metadata.json for
@@ -43,8 +62,10 @@ method reports. Set it to 'pir_rounds' for tree-only plots, or to 'comm_kb' /
 'preproc_rounds' if you want to select on those instead.
 """
 
+import functools
 import logging
 import math
+import os
 
 import globals as g
 import plot_utils as pu
@@ -56,6 +77,10 @@ EFFECT_KEYS = ['mrr', 'recall']        # averaged into E after min-max
 QUALITY_KEYS = ['mrr', 'recall']       # dominance test in step 2
 THRESHOLDS = [0.90, 0.95]              # C2 and C3
 N_BEST = 5                             # how many configs to keep
+# For each method we report the most effective Pareto-optimal configuration in each of five equal-width log-latency
+# strata, after discarding configurations below 50% of the method's best effectiveness.
+STRATEGY = os.environ.get('SELECT', 'strata')   # 'knee' | 'strata' | 'hypervolume' (see the docstring)
+QUALITY_FLOOR = 0.5                    # strata / hypervolume: drop configs below this x the method's best E
 
 
 # ==========================================
@@ -122,17 +147,120 @@ def knee_point(pairs, cost_key=COST_KEY):
 
 
 # ==========================================
+# SPREAD-ALONG-THE-FRONTIER STRATEGIES
+# ==========================================
+
+def raw_effectiveness(run, effect_keys=EFFECT_KEYS):
+    """Plain mean of the quality metrics (all already in [0, 1]), independent of the pool."""
+    return sum(run[key] for key in effect_keys) / len(effect_keys)
+
+
+def spread_candidates(pool, cost_key, effect_keys, floor):
+    """
+    The method's own (cost, E) envelope, sorted by cost, after the quality
+    floor, with configs that land on the same point (same cost, MRR, Recall)
+    kept once, plus each point normalised to [0, 1] in (log cost, E).
+    """
+    pool = [r for r in pool if r[cost_key] > 0]
+    if not pool:
+        return [], []
+    if floor:
+        top = max(raw_effectiveness(r, effect_keys) for r in pool)
+        pool = [r for r in pool if raw_effectiveness(r, effect_keys) >= floor * top]
+    unique, seen = [], set()
+    for r in sorted(pool, key=lambda r: (r[cost_key], -raw_effectiveness(r, effect_keys))):
+        key = (round(r[cost_key], 6),) + tuple(round(r[k], 6) for k in effect_keys)
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    env = [run for run, _ in envelope(unique, [raw_effectiveness(r, effect_keys) for r in unique], cost_key)]
+    env.sort(key=lambda r: r[cost_key])
+    xs = minmax([math.log(r[cost_key]) for r in env]) if env else []
+    ys = minmax([raw_effectiveness(r, effect_keys) for r in env]) if env else []
+    return env, list(zip(xs, ys))
+
+
+def _farthest_fill(points, chosen, n):
+    """Tops `chosen` (indices) up to n by farthest-point sampling in the normalised plane."""
+    chosen = list(dict.fromkeys(chosen))
+    while len(chosen) < min(n, len(points)):
+        rest = [i for i in range(len(points)) if i not in chosen]
+        chosen.append(max(rest, key=lambda i: min(math.dist(points[i], points[j]) for j in chosen)))
+    return chosen
+
+
+def pick_strata(env, points, n):
+    """[(reason, index)]: the best-E envelope point in each of n equal log-cost strata."""
+    picks = []
+    for b in range(n):
+        lo, hi = b / n, (b + 1) / n
+        idx = [i for i, (x, _) in enumerate(points) if lo <= x < hi or (b == n - 1 and x >= 1)]
+        if idx:
+            picks.append((f'stratum {b + 1}/{n}', max(idx, key=lambda i: points[i][1])))
+    filled = _farthest_fill(points, [i for _, i in picks], n)
+    picks += [('spread', i) for i in filled[len(picks):]]
+    return picks
+
+
+def pick_hypervolume(env, points, n, ref=(1.1, -0.1)):
+    """
+    [(reason, index)]: the n envelope points maximising the hypervolume they
+    dominate (cost minimised, E maximised) w.r.t. `ref`. On a sorted 2-D front
+    this is exact by DP: each chosen point adds the rectangle from its x to the
+    next chosen point's x (or ref x), times its height above ref y.
+    """
+    rx, ry = ref
+    count = len(points)
+
+    @functools.lru_cache(maxsize=None)
+    def best(i, k):   # best (volume, indices) starting at chosen point i with k more to choose
+        x, y = points[i]
+        top = ((rx - x) * (y - ry), (i,))
+        if k == 0:
+            return top
+        for j in range(i + 1, count):
+            vol, rest = best(j, k - 1)
+            vol += (points[j][0] - x) * (y - ry)
+            if vol > top[0]:
+                top = (vol, (i,) + rest)
+        return top
+
+    _, chosen = max(best(i, min(n, count) - 1) for i in range(count))
+    return [('hypervolume', i) for i in chosen]
+
+
+SPREAD_STRATEGIES = {'strata': pick_strata, 'hypervolume': pick_hypervolume}
+
+
+# ==========================================
 # THE SELECTION
 # ==========================================
 
 def select_with_reasons(runs, n=N_BEST, cost_key=COST_KEY, effect_keys=EFFECT_KEYS,
-                        quality_keys=QUALITY_KEYS, thresholds=THRESHOLDS, name=''):
+                        quality_keys=QUALITY_KEYS, thresholds=THRESHOLDS, name='', strategy=None):
     """
     Like select_configs(), but returns [(reason, run, E), ...] instead of just
     the runs, so a caller can show *why* each one was picked (used by the
     table this file prints when run directly). Each pick is also logged.
+    `strategy` defaults to STRATEGY ('knee', 'strata', 'hypervolume').
     """
+    strategy = strategy or STRATEGY
     pool = usable(runs, set(effect_keys) | set(quality_keys) | {cost_key})
+    if strategy in SPREAD_STRATEGIES and pool:
+        scores = dict(zip(map(id, pool), effectiveness(pool, effect_keys)))
+        env, points = spread_candidates(pool, cost_key, effect_keys, QUALITY_FLOOR)
+        if len(env) <= n:
+            picks = [('frontier', i) for i in range(len(env))]
+        else:
+            picks = SPREAD_STRATEGIES[strategy](env, points, n)
+        chosen = [(reason, env[i], scores[id(env[i])])
+                  for reason, i in sorted(picks, key=lambda p: env[p[1]][cost_key])]
+        for c, (reason, run, e) in enumerate(chosen, 1):
+            log.info("%s: C%d %-12s %-22s E=%.3f %s=%.4g mrr=%.4f recall=%.4f", name, c, reason,
+                     run['config'], e, cost_key, run[cost_key], run['mrr'], run['recall'])
+        return chosen
+    if strategy not in SPREAD_STRATEGIES and strategy != 'knee':
+        raise ValueError(f"unknown selection strategy {strategy!r}")
     if not pool:
         pu.warn_once("%s: no runs with all of %s, nothing to select",
                      name, sorted(set(effect_keys) | {cost_key}))

@@ -238,16 +238,25 @@ def _err(runs, key, keys, scale):
 
 
 def errorbars(ax, runs, x_key, y_key, keys, color, xscale=1.0, yscale=1.0, width=1.2, capsize=3, alpha=0.9,
-              zorder=1.5):
+              zorder=1.5, outline=0, outline_color='black'):
     """Error bars (no markers) for the runs with a CI on x_key and/or y_key, those of them in `keys`.
-    zorder 1.5: over a frontier line at 1, under markers at 2."""
+    zorder 1.5: over a frontier line at 1, under markers at 2. outline > 0 rings the bars and caps
+    with an `outline_color` edge that many points wide on each side."""
     runs = [r for r in runs if any(f'{key}_ci' in r for key in keys if key in (x_key, y_key))]
     if not runs:
         return None
-    return ax.errorbar([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
+    bars = ax.errorbar([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
                        xerr=_err(runs, x_key, keys, xscale), yerr=_err(runs, y_key, keys, yscale),
                        fmt='none', ecolor=color, elinewidth=width, capsize=capsize, capthick=width,
                        alpha=alpha, zorder=zorder)
+    if outline > 0:
+        from matplotlib import patheffects
+        effects = [patheffects.Stroke(linewidth=width + 2 * outline, foreground=outline_color),
+                   patheffects.Normal()]
+        _, caplines, barlinecols = bars.lines
+        for artist in (*caplines, *barlinecols):
+            artist.set_path_effects(effects)
+    return bars
 
 
 def extent(runs, key, scale=1.0):

@@ -8,20 +8,16 @@ dataset facts such as document counts). Re-run whenever new results land.
     python working_rebuttal.py --table 1 3 --md rebuttal_tables.md --csv figures/rebuttal_csv/
     python working_rebuttal.py --mrr-bin 0.15 --mrr-tree 0.30 --t1-datasets scifact nq fever
                                                       # ONE target per protocol on every dataset
-    python working_rebuttal.py --match closest_above  # pick the config closest to (and above) the target
     python working_rebuttal.py --storage-filter both  # every table with the client-storage filter off AND on
     python working_rebuttal.py --storage-filter on --storage-exempt scifact
 
-SELECTION RULE (everywhere a fixed MRR@10 appears), MRR@10 rounded DOWN to 2 dp as in frozen_values.py:
-  tier 1  configs with MRR@10 >= T                 -> MATCH_MODE picks one (see below)
-  tier 2  none: configs with MRR@10 >= T - TOL     -> same pick, row marked "~"  (TOL = 0 turns this off)
-  tier 3  none: the highest-MRR@10 config          -> row marked "*", the MRR@10 it reaches is in the row
-  no runs at all                                   -> row says "pending"
-MATCH_MODE 'atleast' (default; the rebuttal's rule): lowest WAN in the tier. 'closest_above': MRR@10 closest to T
-(ties: lowest WAN). 'window': like frozen_values.py, |MRR@10 - T| <= TOL, lowest WAN.
+SELECTION RULE (everywhere a fixed MRR@10 appears): frozen_values.matching(), i.e. MRR@10 within T +/- TOL (0.005,
+raw), or, for a method with no such config, within +/- 0.01, also raw (row marked "±0.01"); then the lowest
+PICK_COST. A method with no config in either window gets a "no match" row (never a config above or below the
+window); a method with no runs at all says "pending".
 
-Table 0 shows each method's best MRR@10 per dataset and the highest single target every method reaches on a set
-of datasets, so you can check whether one MRR@10 for every dataset is possible (usually: not with MS MARCO).
+Table 0 shows each method's best MRR@10 per dataset and the highest target every method has a matching config at,
+per dataset and on a set of datasets, so you can check whether one MRR@10 for every dataset is possible.
 """
 
 import argparse
@@ -57,16 +53,12 @@ METHOD_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMAN
                  'coeus': 'Coeus', 'hybrid': 'Tiptoe+Coeus (merged)'}
 PILLAR = {'bin': 'bins', 'tree': 'tree'}          # protocol name -> method key
 BASELINES = ['pacmann', 'tiptoe', 'coeus', 'hybrid']
-# Tables 1 / 8: for these methods, when no config reaches the target ('*', highest MRR shown), also add a row with
-# their LOWEST-MRR@10 config ('†'; cheapest by PICK_COST among ties). [] turns it off.
-LOWEST_FALLBACK = ['tiptoe', 'coeus']
 
-# Table 1: per-dataset targets {dataset: (Bin target, Tree target)}. None = auto: the highest MRR@10 that the PILLAR
-# method and every baseline (hybrid excluded) reaches on that dataset. --mrr-bin / --mrr-tree override every dataset.
+# Table 1: per-dataset targets {dataset: (Bin target, Tree target)}. None = auto: the highest MRR@10 at which the PILLAR
+# method and every baseline (hybrid excluded) all have a matching config on that dataset. --mrr-bin / --mrr-tree override every dataset.
 T1_DATASETS = ['msmarco', 'scifact', 'fever', 'nq']
 T1_TARGETS = {'msmarco': (0.10, 0.20), 'fever': (0.54, 0.65), 'nq': (0.20, 0.40), 'scifact': (None, None)}
-MATCH_MODE = 'atleast'     # 'atleast' | 'closest_above' | 'window'
-TOL = 0.01                 # fuzzy window under the target (tier 2), in MRR@10 units at 2 dp
+TOL = fv.TOL               # match window T +/- TOL (frozen_values.matching: 0.005 raw, falling back to fv.TOL_FALLBACK)
 MIN_MRR = 0.01             # configs with MRR@10 below this are grid-search leftovers and ignored
 PICK_COST = 'wan_time'     # "lowest WAN"; e.g. 'client_storage_mb' to pick the smallest client instead
 
@@ -326,40 +318,23 @@ class Runs:
         return out, self.hyb_status.get(d)
 
 
-def pick(runs, target, mode=None, tol=None, cost=None):
-    """(run, flag): flag '' (meets T), '~' (within TOL under T), '*' (highest MRR, T not reached), 'pending'"""
-    mode, tol, cost = mode or MATCH_MODE, TOL if tol is None else tol, cost or PICK_COST
+def pick(runs, target, tol=None, cost=None):
+    """(run, flag): flag '' (MRR@10 within T +/- TOL, lowest cost), '±0.01' (only within the fallback window),
+    'no match' (run None: no config in either window), 'pending' (no runs)"""
+    tol, cost = TOL if tol is None else tol, cost or PICK_COST
     if not runs:
         return None, 'pending'
-    t, s = rkey(target), rkey(tol)
     c = lambda r: r.get(cost) if pu.is_number(r.get(cost)) else math.inf
-    if mode == 'window':
-        tiers = [([r for r in runs if abs(rkey(r['mrr']) - t) <= s], '')]
-    else:
-        tiers = [([r for r in runs if rkey(r['mrr']) >= t], ''),
-                 ([r for r in runs if t - s <= rkey(r['mrr']) < t], '~')]
-    for cand, flag in tiers:
-        if cand:
-            key = (lambda r: (abs(rkey(r['mrr']) - t), c(r), r['wan_time'])) if mode == 'closest_above' else \
-                  (lambda r: (c(r), r['wan_time'], -r['mrr']))
-            r = min(cand, key=key)
-            return r, flag or ('~' if mode == 'window' and rkey(r['mrr']) < t else '')
-    return max(runs, key=lambda r: (r['mrr'], r['recall'], -r['wan_time'])), '*'
-
-
-def lowest_mrr(runs, cost=None):
-    cost = cost or PICK_COST
-    c = lambda r: r.get(cost) if pu.is_number(r.get(cost)) else math.inf
-    return min(runs, key=lambda r: (rkey(r['mrr']), c(r), r['wan_time'])) if runs else None
+    cand, w = fv.matching(runs, target, 'mrr', tol)
+    if not cand:
+        return None, 'no match'
+    return min(cand, key=lambda r: (c(r), r['wan_time'], -r['mrr'])), '' if w == tol else f'±{w:g}'
 
 
 def pick_rows(pk, proto):
-    """(method, run, flag) rows of one Table 1 / 8 block: the protocol's method, the baselines, and the '†'
-    lowest-MRR extra row after a LOWEST_FALLBACK method that has one"""
+    """(method, run, flag) rows of one Table 1 / 8 block: the protocol's method, then the baselines"""
     for m in [PILLAR[proto]] + BASELINES:
         yield (m,) + tuple(pk[m])
-        if m + '_low' in pk:
-            yield (m,) + tuple(pk[m + '_low'])
 
 
 def best_mrr(runs):
@@ -367,9 +342,15 @@ def best_mrr(runs):
 
 
 def auto_target(R, methods, d):
-    """highest 2-dp MRR@10 that every method (with runs) reaches on d"""
-    tops = [rkey(best_mrr(R.get(m, d))['mrr']) for m in methods if R.get(m, d)]
-    return min(tops) / 100 if tops else None
+    """highest 2-dp MRR@10 at which every method (with runs) on d has a matching config (fv.matching)"""
+    runs = [R.get(m, d) for m in methods if R.get(m, d)]
+    if not runs:
+        return None
+    top = min(rkey(best_mrr(rs)['mrr']) for rs in runs)
+    for v in range(top + 1, 0, -1):
+        if all(fv.matching(rs, v / 100, 'mrr', TOL)[0] for rs in runs):
+            return v / 100
+    return None
 
 
 # ------------------------------------------------------------------------------------------- shared columns
@@ -382,13 +363,11 @@ RUN_COLS = [('Config', 'config', f_str), ('MRR@10', 'mrr', f_score), ('Recall@10
 def run_row(run, flag, **extra):
     row = dict(extra)
     if run is None:
-        row['config'] = 'pending'
+        row['config'] = f'no config at T ± {fv.fallback_for(TOL) or TOL:g}' if flag == 'no match' else 'pending'
         return row
     for _, k, _ in RUN_COLS:
         row[k] = run.get(k)
-    row['config'] = run['config'] + (f" {flag} (reaches {fv.r2(run['mrr'])})" if flag == '*' else
-                                     f" {flag} (lowest MRR, {fv.r2(run['mrr'])})" if flag == '†' else
-                                     f' {flag}' if flag else '')
+    row['config'] = run['config'] + (f' {flag}' if flag else '')
     row['flag'] = flag
     row['source'] = run.get('source', 'real')
     return row
@@ -398,15 +377,13 @@ def note_pick(table, where, m, flag, target, R, d):
     if flag == 'pending':
         why = R.hyb_status.get(d, 'no runs') if m == 'hybrid' else 'no runs'
         MISSING.append(f'Table {table}, {where}, {L(m)}: pending ({why})')
-    elif flag == '*':
-        MISSING.append(f'Table {table}, {where}, {L(m)}: no config reaches MRR@10 {target:.2f}; highest-MRR config shown (*)'
-                       + (', plus its lowest-MRR config (†)' if m in LOWEST_FALLBACK else ''))
+    elif flag == 'no match':
+        MISSING.append(f'Table {table}, {where}, {L(m)}: no config with MRR@10 at {target:.2f} ± {fv.fallback_for(TOL) or TOL:g}')
 
 
-FLAG_NOTE = ('`~` = no config reaches T, this one is within the tolerance below it (TOL {tol:.2f}); `*` = no config '
-             'reaches T (even within TOL), the highest-MRR@10 config is shown with the MRR@10 it reaches; `†` = (Tiptoe / Coeus '
-             'only, under a `*` row) their lowest-MRR@10 config, to show the cost does not drop with quality; "pending" '
-             '= no results yet. MRR@10 / Recall@10 rounded down to 2 dp (the value that was matched).')
+FLAG_NOTE = ('MRR@10 matched within T ± {tol:g}; "±0.01" = only within the ± 0.01 fallback window; '
+             '"no config at T ± ..." = the method has runs, but none in either window; "pending" = no results yet. '
+             'MRR@10 / Recall@10 rounded down to 2 dp.')
 
 
 # ----------------------------------------------------------------------------------------------------- tables
@@ -416,8 +393,9 @@ def table0(R, ctx):
     t = Table(0, 'Target feasibility: best MRR@10 per method and dataset',
               [('Dataset', 'dataset', f_str)] + [(L(m), m, f_str) for m in methods] +
               [('Bin target ceiling', 'cb', f_score), ('Tree target ceiling', 'ct', f_score)],
-              ['Ceiling = highest MRR@10 every method of the protocol (PILLAR method + PACMANN, Tiptoe, Coeus with runs) '
-               'reaches. One target for several datasets must be <= the smallest ceiling of those datasets.'])
+              ['Ceiling = highest MRR@10 at which every method of the protocol (PILLAR method + PACMANN, Tiptoe, Coeus with '
+               'runs) has a matching config (within ± TOL). It is per dataset: one target for several datasets also '
+               'needs a matching config of every method on each of them, which the ceilings alone do not guarantee.'])
     ds = ctx['t1_datasets']
     for d in ds:
         row = {'dataset': D(d)}
@@ -460,9 +438,6 @@ def table1_picks(R, ctx):
             if tv is None:
                 continue
             pk = {m: pick(R.get(m, d), tv) for m in [PILLAR[proto]] + BASELINES}
-            for m in LOWEST_FALLBACK:
-                if m in pk and pk[m][1] == '*':
-                    pk[m + '_low'] = (lowest_mrr(R.get(m, d)), '†')
             picks[(d, proto)] = (tv, pk)
     ctx['picks'] = picks
     return picks
@@ -472,8 +447,8 @@ def table1(R, ctx):
     t = Table(1, 'Fixed-MRR@10 comparison (main results)',
               [('Dataset', 'dataset', f_str), ('Target', 'target', f_str), ('Method', 'method', f_str)] + RUN_COLS +
               [('Speedup vs PACMANN', 'speedup', f_x), ('Source', 'source', f_str)],
-              [f'Selection: MRR@10 >= T, then {"lowest " + PICK_COST if MATCH_MODE != "closest_above" else "MRR@10 closest to T"} '
-               f'(mode {MATCH_MODE}). Speedup = PACMANN WAN / method WAN at the same target. '
+              [f'Selection: MRR@10 within T ± {TOL:g} (fallback ± {fv.fallback_for(TOL) or TOL:g}), then lowest {PICK_COST}. '
+               f'Speedup = PACMANN WAN / method WAN at the same target. '
                + FLAG_NOTE.format(tol=TOL)])
     summary = defaultdict(lambda: defaultdict(list))
     for (d, proto), (tv, picks) in table1_picks(R, ctx).items():
@@ -607,13 +582,11 @@ def table3(R, ctx):
             for key in ('client_storage_mb', 'wan_time'):
                 ok = r0 and r1 and pu.is_number(r0.get(key)) and pu.is_number(r1.get(key)) and r0[key] > 0
                 row[key] = (r1[key] / r0[key]) if ok else None
-            row['flags'] = ' '.join(x for x in (f0, f1) if x and x != 'pending') or ''
-            if f1 == 'pending' or f0 == 'pending':
-                row['flags'] = 'pending'
+            row['flags'] = 'pending' if 'pending' in (f0, f1) else 'no match' if 'no match' in (f0, f1) else ''
             ratio_rows.append(row)
     t.blocks.append((f'Growth of the fixed-MRR@10 pick (ratio vs {D(base)})',
                      [('Method', 'method', f_str), ('Step', 'step', f_str), ('Client storage ×', 'client_storage_mb', f_x),
-                      ('WAN ×', 'wan_time', f_x), ('Flags (* / ~ = a side misses T)', 'flags', f_str)], ratio_rows))
+                      ('WAN ×', 'wan_time', f_x), ('Flags (a side has no config at T)', 'flags', f_str)], ratio_rows))
     return t
 
 
@@ -625,7 +598,7 @@ def table4(R, ctx):
                ('PACMANN / Bin', 'ratio', f_x), ('|V| / N', 'vn', lambda v: 'n/a' if v is None else f'{v:.3f}'),
                ('Bin bytes / term', 'bpt', f_int)],
               ['|V| = VocabSize in PILLAR-Bin\'s metadata.json (its own tokenisation / stopword removal). '
-               f'Same selection rule as Table 1 (lowest {PICK_COST} at MRR@10 >= T). ' + FLAG_NOTE.format(tol=TOL)])
+               f'Same selection rule as Table 1 (lowest {PICK_COST} with MRR@10 within T ± {TOL:g}, fallback ± 0.01). ' + FLAG_NOTE.format(tol=TOL)])
     nsrc = set()
     for d in SCALE_DATASETS:
         vs = Counter(r.get('vocab_size') for r in R.get('bins', d) if pu.is_number(r.get('vocab_size')))
@@ -636,7 +609,7 @@ def table4(R, ctx):
         p, pf = pick(R.get('pacmann', d), T4_TARGET)
         note_pick(4, D(d), 'bins', bf, T4_TARGET, R, d)
         note_pick(4, D(d), 'pacmann', pf, T4_TARGET, R, d)
-        mr = lambda run, f: 'pending' if run is None else fv.r2(run['mrr']) + (f' {f}' if f else '')
+        mr = lambda run, f: f or 'pending' if run is None else fv.r2(run['mrr'])
         n, src = doc_count(d)
         nsrc.add(src)
         t.add(dataset=D(d), n=n, v=v, bs=b and b['client_storage_mb'], bm=mr(b, bf),
@@ -949,7 +922,7 @@ def missing_section():
 
 
 def main():
-    global MATCH_MODE, TOL, T_SCALE, T4_TARGET
+    global TOL, T_SCALE, T4_TARGET
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--table', nargs='+', type=int, choices=list(TABLES), help='only these tables')
     ap.add_argument('--md', help='write the markdown here')
@@ -957,8 +930,8 @@ def main():
     ap.add_argument('--mrr-bin', type=float, help='one Bin target for every Table 1 dataset')
     ap.add_argument('--mrr-tree', type=float, help='one Tree target for every Table 1 dataset')
     ap.add_argument('--t1-datasets', nargs='+', default=T1_DATASETS)
-    ap.add_argument('--match', choices=['atleast', 'closest_above', 'window'], default=MATCH_MODE)
-    ap.add_argument('--tol', type=float, default=TOL)
+    ap.add_argument('--tol', type=float, default=TOL, help='MRR@10 match window T +/- tol on the raw score '
+                    '(methods with nothing in it fall back to frozen_values.TOL_FALLBACK)')
     ap.add_argument('--t-scale', type=float, default=T_SCALE)
     ap.add_argument('--storage-filter', choices=['off', 'on', 'both'], default=STORAGE_FILTER,
                     help="client-storage filter: off (every run), on (the paper's cut), both (tables twice)")
@@ -967,12 +940,12 @@ def main():
     ap.add_argument('--storage-exempt', nargs='*', default=STORAGE_EXEMPT,
                     help='with the filter on: datasets that keep their runs anyway (e.g. scifact)')
     args = ap.parse_args()
-    MATCH_MODE, TOL, T_SCALE = args.match, args.tol, args.t_scale
+    TOL, T_SCALE = args.tol, args.t_scale
     g.setup_logging()
     modes = ['off', 'on'] if args.storage_filter == 'both' else [args.storage_filter]
     data = load(modes, args.storage_exempt, args.tiptoe_token == 'on')
     head = [f'# Rebuttal tables (k={K})', '',
-            f'Generated by plotting/working_rebuttal.py. Match mode {MATCH_MODE}, TOL {TOL:.2f}, MRR floor {MIN_MRR:.2f}. '
+            f'Generated by plotting/working_rebuttal.py. MRR@10 matched within T ± {TOL:g}, MRR floor {MIN_MRR:.2f}. '
             f'Client-storage filter: {args.storage_filter}' +
             (f' (exempt: {", ".join(args.storage_exempt)})' if args.storage_exempt and 'on' in modes else '') + '. '
             'Every PILLAR / PACMANN number is from the simulated runs (PIR simulated: same answers, bytes, LAN/WAN as a '
