@@ -43,14 +43,14 @@ MIN_MRR = 0.01                          # drop runs whose rounded-down MRR@10 (n
 # and NQ have no valid grid on multiples of 0.05, hence the odd offsets. A dataset not listed gets auto_targets():
 # every multiple of AUTO_STEP that every method has a config at.
 TARGETS = {
-    'scifact':      [ 0.55, 0.6, 0.65, 0.7],   # 0.05 step (all Bin)
+    'scifact':      [0.6, 0.65, 0.7, 0.75],   # 0.05 step (all Bin)
     'fever':        [0.65, 0.70, 0.75, 0.80],   # 0.05 step: Bin, Bin, Bin, Tree
     # 'scifact':        [0.45, 0.55, 0.65, 0.75],   # 0.1 step, TOL_SCALE 1.1 (+/- 10%): all Bin
     # 'fever':          [0.10, 0.20, 0.30, 0.40],
     # 'nq':           [0.5, 0.55, 0.6, 0.65],     # fails: PACMANN fastest at 0.55 (0.40-0.55 at any window), no Bin config at 0.65
     # 'nq':           [0.18, 0.23, 0.28, 0.33],   # 0.05 step at +/- 0.01 (all Bin)
     'nq':             [0.20, 0.25, 0.30, 0.35],   # 0.05 step, TOL_BY_DATASET +/- 0.02: all Bin
-    'msmarco':        [0.2, 0.25, 0.30, 0.35],
+    'msmarco':        [0.15, 0.2, 0.25, 0.30],
     'msmarco-v2-25m': [0.10, 0.15, 0.20, 0.25],
     'msmarco-v2-50m': [0.10, 0.15, 0.20, 0.25],
 }

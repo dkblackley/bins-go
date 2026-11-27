@@ -28,6 +28,7 @@ import plot_dataset_costs
 import plot_fixed_mrr
 import plot_fixed_storage
 import plot_fixed_recall
+import plot_fixed_fraction
 import plot_db_size
 import plot_metric_vs_latency
 import plot_bins_client_storage
@@ -57,8 +58,8 @@ if __name__ == '__main__':
                                                       # (also figures/best_configs.csv)
     # This is the one for the main results.
 
-    plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset
-    plot_pareto_vs_latency.make_plots(nested_data)    # quality vs latency, per dataset
+    # plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset
+    # plot_pareto_vs_latency.make_plots(nested_data)    # quality vs latency, per dataset
 
     # plot_best_histograms.make_plots(nested_data)     # best of the selected configs, per metric
     # plot_pareto_frontier.plot_pareto_frontier(nested_data)
@@ -113,5 +114,10 @@ if __name__ == '__main__':
     # WAN and MRR@10 at a sweep of fixed client storage (Bin vs PACMANN, MS MARCO + v2 25M/50M) -> figures/fixed_storage_sweep_wan_time.pdf + _mrr.pdf
     # plot_fixed_storage.make_plots(nested_data)
     # plot_fixed_recall.make_plots(all_data)
+    # one cost (metric, also what picks the config) at 50/70/90/95 % of exact dense's MRR@10 or Recall@10, one bar
+    # panel per dataset (FIGURE_GROUPS: 4 + 3 datasets, one PDF each); terminal: every stat of each pick + a LaTeX table
+    # -> figures/fixed_fraction_<score>_<metric>_msmarco_scifact_fever_nq.pdf, ..._msmarco-v2-25m_msmarco-v2-50m_msmarco-v2.pdf
+    plot_fixed_fraction.make_plots(all_data, score='mrr', metric='wan_time')
+    # plot_fixed_fraction.make_plots(all_data, score='recall', metric='client_storage_mb')
 
     print(f"Done, figures in {g.FIGURE_DIR}")
