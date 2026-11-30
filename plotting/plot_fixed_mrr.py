@@ -65,7 +65,7 @@ PICK_BY = 'wan_time' # the candidate with the lowest of this is the pick (ties: 
 # CONFIG: THE AXES
 # ======================================================================
 
-X_LABEL = 'Fixed MRR@10'
+X_LABEL = 'MRR@10'
 X_PAD = 0.2          # x margin either side of the first / last target, in units of the gap between targets
 X_CATEGORICAL = False    # True: targets evenly spaced in order (uneven targets like 3.3 / 3.7 GB stop colliding)
 X_TICK_ROTATION = 0      # degrees, e.g. 45 when the tick labels run into each other

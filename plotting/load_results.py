@@ -57,7 +57,8 @@ finishes, so a folder without metadata.json is skipped (counted in the log).
         vec1     one single DB holding everything                           -> "1-stage"
     bins_text_{dataset}_k{K}_bs{BS}_dpb{DPB}
         text     one DB of compressed doc text, client BM25 re-rank (-text)  -> vec=2,
-                 loaded as more 'bins' runs (vec=2, config text_bs<BS>_dpb<DPB>)
+                 loaded as more 'bins' runs (vec=2, config text_bs<BS>_dpb<DPB>), only with
+                g.INCLUDE_TEXT_BINS = True (default False: skipped)
         dataset  msmarco | scifact
         k        documents returned per query in the final list (10 or 100)
         bs       bin size: number of entries in the DB (same as RealBinSize)
@@ -104,6 +105,10 @@ Common to every method:
     TotalWANTime        simulated WAN time for the whole run, seconds
     Faithfulness        (added later) does the LLM stick to the retrieved context
     AnswerRelevancy     (added later) usefulness of the answer itself
+                        (rag-eval writes faithfulness / answer_relevancy over every query, or the _q1000 keys for
+                        its 1000-query sample; the sample is used when there is no full score and
+                        g.RAGAS_SAMPLE_FALLBACK is on: run['rag_sample'] True, run['rag_num_queries'] the count)
+                        Confidence intervals of these and MRR / Recall: confidence.py
     Pre*                values from before the run, ignored
 
 Bins only:
@@ -251,6 +256,21 @@ def combine_parts(run, parts):
 
 
 
+def ragas_full(meta):
+    """True if the run has RAGAS scores over every query (not just the 1000-query sample)."""
+    return any(k in meta for k in ('AnswerRelevancy', 'answer_relevancy', 'Faithfulness', 'faithfulness'))
+
+
+def read_ragas(meta, camel, snake):
+    """A RAGAS score: the full-query one (Camel or snake key), else with g.RAGAS_SAMPLE_FALLBACK the _q1000 sample's."""
+    for key in (camel, snake):
+        if key in meta:
+            return read_float(meta, key)
+    if g.RAGAS_SAMPLE_FALLBACK:
+        return read_float(meta, snake + '_q1000')
+    return math.nan
+
+
 def parse_common(folder, meta, method):
     """Keys every method shares. Returns None if the run can't be made per-query."""
     n = read_float(meta, 'NumQueries')
@@ -269,8 +289,11 @@ def parse_common(folder, meta, method):
         'recall':             read_float(meta, 'Recall'),
         'recall_pre_rerank':  read_float(meta, 'RecallPreReRank'),
         # rag-eval/ragas_eval.py writes Faithfulness / AnswerRelevancy; older runs used the lowercase keys
-        'faithfulness':       read_float(meta, 'Faithfulness' if 'Faithfulness' in meta else 'faithfulness'),
-        'answer_relevancy':   read_float(meta, 'AnswerRelevancy' if 'AnswerRelevancy' in meta else 'answer_relevancy'),
+        'faithfulness':       read_ragas(meta, 'Faithfulness', 'faithfulness'),
+        'answer_relevancy':   read_ragas(meta, 'AnswerRelevancy', 'answer_relevancy'),
+        'rag_num_queries':    read_float(meta, 'rag_num_queries') if 'rag_num_queries' in meta
+                              else read_float(meta, 'rag_num_queries_q1000'),
+        'rag_sample':         not ragas_full(meta) and 'answer_relevancy_q1000' in meta,
         'total_time':         read_seconds(meta, 'TotalAnswerTime') / n,
         'rerank_time':        read_seconds(meta, 'ReRankTime') / n,
         'preprocessing_time': read_seconds(meta, 'PreprocessingTime'),   # one-off, not per query
@@ -291,6 +314,8 @@ def parse_bins(folder, meta):
         if not "k100" in folder:
             log.warning("%s: doesn't match bins_vec<0|1>_<dataset>_k<K>_bs<BS>_dpb<DPB>, skipping", folder)
         return None
+    if name['text'] and not g.INCLUDE_TEXT_BINS:
+        return None   # bins_text_* runs, see g.INCLUDE_TEXT_BINS
     run = parse_common(folder, meta, 'bins')
     if run is None:
         return None

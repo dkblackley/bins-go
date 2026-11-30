@@ -25,14 +25,17 @@ frontier rejects. Every point drawn is logged with its folder, so
 shows the full run behind it.
 """
 
+import math
 import re
 
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 from matplotlib.lines import Line2D
 
+import confidence as ci
 import globals as g
 import load_results
+import plot_pareto_vs_latency as pv   # the 2x2 comparison grids: their axes are reused here (AXES)
 import plot_utils as pu
 import select_configs as sc
 
@@ -56,6 +59,8 @@ K = g.K_MAIN
 BEST_N = 5              # configs per method, picked by select_configs.py exactly as
                         # plot_metric_vs_latency.py picks them (None = every config in the sweep)
 BINS_FILTER = {}        # e.g. {'vec': 1} to only use single-DB bins runs
+SHOW_TIPTOE = pv.SHOW_TIPTOE   # False leaves Tiptoe out entirely: no points, not in the global frontier,
+SHOW_COEUS = pv.SHOW_COEUS     # not in the legend (same for Coeus). Follows plot_pareto_vs_latency.py
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
                                            # metrics at a time doesn't overwrite the last figure
@@ -66,13 +71,18 @@ FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset 
 # AXES[key] sets up a run key wherever it is plotted (x or y), AXES[(dataset, key)] for one dataset only,
 # winning over the plain key. Options: lim, step, fmt, log, units, base, label (as the X_* / Y_* globals
 # below, which are the fallbacks). A key / dataset not listed fits the data, so new datasets need nothing here.
+# The per-dataset ranges and steps are taken from plot_pareto_vs_latency.py (X_AXES, Y_LIMS, Y_TICK_STEPS),
+# so a panel here matches the same panel of the 2x2 grid: change them there.
 AXES = {
     'client_storage_mb': dict(log=True, units='bytes', base='MB', label='Client Storage'),
     'comm_kb':           dict(log=True, units='bytes', base='KB', label='Data Sent'),
     'db_size_mb':        dict(log=True, units='bytes', base='MB'),
     'lan_time':          dict(log=True, units='seconds', base='s'),
-    ('msmarco', 'wan_time'):         dict(lim=(0.0, 2.0), step=0.5),
-    ('msmarco', 'answer_relevancy'): dict(lim=(0.54, 0.78), step=0.06),
+    pv.X_KEY:            dict(log=pv.LOG_X),   # datasets without an X_AXES entry, as the grid draws them
+    **{(d, x): dict(lim=(lo, hi), step=step, fmt='%.1f', log=False)
+       for (d, x), (lo, hi, step) in pv.X_AXES.items()},
+    **{(d, y): dict(lim=lim, step=pv.Y_TICK_STEPS.get((d, y), pv.Y_TICK_STEP))
+       for (d, y), lim in pv.Y_LIMS.items()},
 }
 
 # ==========================================
@@ -146,6 +156,29 @@ PER_METHOD_MARKERS = False   # True takes each method's shape from g.METHOD_MARK
 MARKER_SIZE = 8         # in points: big enough to read the shape, not just the colour
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
+FRONTIER_EDGE = 0.8     # black outline around the points on the global frontier, in points
+                        # (0 = none), as in plot_pareto_vs_latency.py. Their error bars get the same
+                        # outline, joined to the marker's into one shape (see draw_outlined)
+FRONTIER_EDGE_COLOR = '#000000'
+CI = True               # error bars: the confidence interval of each point's mean over the queries
+                        # (confidence.py; level / method are g.CI_LEVEL / g.CI_METHOD, 95% bootstrap).
+                        # Needs the per-query files in the run's folder: results*.json for MRR / Recall,
+                        # rag_ragas_*.csv for RAGAS. A point without them is drawn without a bar
+CI_METRICS = pv.CI_METRICS   # the keys that get a bar, on whichever axis they are plotted (the cost
+                        # axes are measured, not sampled). Add 'mrr' / 'recall' for bars on those too
+CI_POINTS = 'solid'     # which markers get a bar: 'solid' (the frontier ones when POINTS is 'fade'),
+                        # or 'all' (the faded ones too)
+CI_WIDTH = 1.2          # bar line width, in points
+CI_CAPSIZE = 3          # cap width, in points (0 = no caps)
+CI_ALPHA = 0.9          # bars of points off the global frontier; the outlined ones are opaque,
+                        # since the outline underneath would show through and darken them
+CI_OUTLINE = FRONTIER_EDGE   # black edge either side of the bars of points OFF the global frontier
+CI_OUTLINE_COLOR = FRONTIER_EDGE_COLOR   # (0 = none); on-frontier bars always take FRONTIER_EDGE
+
+Y_ON_TOP = True         # where markers overlap, the one higher up the y axis is drawn on top: each
+                        # marker's zorder gets a nudge (under Y_ON_TOP_NUDGE) from its y within the panel
+Y_ON_TOP_NUDGE = 0.4    # kept under 0.5, so markers stay between the CI bars (1.5) and anything at 2.5+
+
 SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the spread of the
                         # data) are the same point: one marker, and no line drawn between them
 
@@ -159,6 +192,8 @@ FIG_SIZE = (1.6 * g.FIG_SIZE[0], 1.3 * g.FIG_SIZE[1])   # (width, height) in inc
 TITLE = '{dataset}'     # '{dataset}' becomes g.DATASET_LABELS[DATASET]. None for no title, e.g.
                         # when the LaTeX caption already says which dataset it is
 TITLE_SIZE = 20
+TITLE_PAD = 12          # gap between the title and the top of the plot, in points (matplotlib's
+                        # default is 6, which lets the top tick label touch the title)
 
 X_LABEL_SIZE = 18       # metric name under the panel
 Y_LABEL_SIZE = 18       # metric name to the left of it
@@ -168,7 +203,7 @@ TICK_SIZE = 16          # tick labels (the numbers)
 SHOW_ARROWS = True      # add the better-direction arrow to each axis label, as in the grids
 
 LEGEND = True
-LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'coeus', 'tiptoe'], ['global']]
+LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'coeus', 'tiptoe', 'global']]
 # one centred legend line per row, under the figure, in place of pu.method_legend's
 # g.METHOD_LEGEND_ROWS. An entry is a method (labelled from g.METHOD_LEGEND_LABELS) or
 # 'global' (the GLOBAL_FRONTIER line). An entry nothing was drawn for is skipped and an
@@ -268,8 +303,11 @@ def step_style(x_key):
 
 def method_runs(nested_data, dataset=DATASET):
     """{method: runs} for the one dataset, cut down to the BEST_N picks per method."""
+    hidden = {m for m, show in (('tiptoe', SHOW_TIPTOE), ('coeus', SHOW_COEUS)) if not show}
     per_method = {}
     for method in g.METHOD_ORDER:
+        if method in hidden:
+            continue
         fixed = BINS_FILTER if method == 'bins' else {}
         runs = pu.get_runs(nested_data, method, dataset, k=K, **fixed)
         if BEST_N:
@@ -374,7 +412,14 @@ def setup_axis(ax, which, spec, values):
             pad = (hi - lo) * PAD or (abs(hi) or 1) * PAD
             set_lim(lo - pad, hi + pad)
 
-    if spec['step']:
+    if spec['step'] and spec['lim'] and not spec['log']:
+        # ticks counted from the bottom of the range (lo, lo + step, ...), not from 0 as MultipleLocator
+        # would, as plot_pareto_vs_latency.py does; rounded so float noise neither drops the top tick
+        # nor shows in the label
+        lo, hi = spec['lim']
+        n = math.floor((hi - lo) / spec['step'] + 1e-6)
+        axis.set_major_locator(ticker.FixedLocator([round(lo + i * spec['step'], 10) for i in range(n + 1)]))
+    elif spec['step']:
         axis.set_major_locator(ticker.MultipleLocator(spec['step']))
     elif spec['log']:
         axis.set_major_locator(ticker.LogLocator(base=10, subs=LOG_TICK_SUBS))
@@ -421,6 +466,11 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
 
     pooled = [r for runs in per_method.values() for r in usable(runs)]
 
+    ci_keys = [key for key in (x_key, y_key) if CI and key in CI_METRICS]
+    if ci_keys:
+        ci.add_ci(pooled, ci_keys)
+        ci.report_missing()
+
     shown, faded, fronts = {}, {}, {}
     for method in g.METHOD_ORDER:
         name = f'{method}/{dataset}'
@@ -432,10 +482,10 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         on_front = on_frontier(runs, pooled if POINTS_AGAINST == 'global' else runs, x_key, y_key)
         shown[method] = runs if POINTS == 'all' else [r for r in runs if id(r) in on_front]
         faded[method] = [r for r in runs if id(r) not in on_front] if POINTS == 'fade' else []
-        for run in shown[method]:
-            pu.log.info("%-9s %-8s %-8s %s=%-10.4g %s=%-10.4g %s",
-                        'frontier' if id(run) in on_front else 'point', method,
-                        dataset, x_key, run[x_key], y_key, run[y_key], run['folder'])
+        for run in shown[method] + faded[method]:
+            pu.log.info("%-9s %-8s %-8s %s=%-10.4g %s=%-10.4g %s%s",
+                        'frontier' if id(run) in on_front else 'faded' if POINTS == 'fade' else 'point',
+                        method, dataset, x_key, run[x_key], y_key, run[y_key], run['folder'], ci.ci_text(run, ci_keys))
 
     every = [r for runs in shown.values() for r in runs]
     every += [r for runs in faded.values() for r in runs]
@@ -451,6 +501,49 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         return ax.plot([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
                        **kwargs)
 
+    def draw_ci(runs, color, alpha=CI_ALPHA):
+        ci.errorbars(ax, runs, x_key, y_key, ci_keys, color, xscale, yscale,
+                     width=CI_WIDTH, capsize=CI_CAPSIZE, alpha=alpha,
+                     outline=CI_OUTLINE, outline_color=CI_OUTLINE_COLOR)
+
+    y_lo = min((r[y_key] for r in pooled), default=0.0)
+    y_span = max((r[y_key] for r in pooled), default=0.0) - y_lo
+
+    def nudge(run):
+        """Y_ON_TOP's zorder nudge for one run: 0 at the panel's lowest y, Y_ON_TOP_NUDGE at its highest."""
+        return Y_ON_TOP_NUDGE * (run[y_key] - y_lo) / y_span if Y_ON_TOP and y_span else 0.0
+
+    def draw_markers(runs, method, size=MARKER_SIZE, **kwargs):
+        """The runs' markers: one line, or with Y_ON_TOP one marker each, nudged up in
+        zorder by its y, so where two overlap the higher one is on top."""
+        style = marker_style(method, size)
+        if not Y_ON_TOP:
+            draw(runs, linestyle='none', **style, **kwargs)
+            return
+        for run in runs:
+            draw([run], linestyle='none', **{**style, 'zorder': style['zorder'] + nudge(run)}, **kwargs)
+
+    def draw_outlined(run, method):
+        """
+        One point on the global frontier, its marker and error bars outlined as a
+        single shape (as in plot_pareto_vs_latency.py): first a black silhouette
+        (bars and caps FRONTIER_EDGE wider, marker FRONTIER_EDGE bigger), then the
+        coloured bars and marker on top, so the outline wraps both with no black
+        ring cutting across where the bar leaves the point.
+        """
+        color, edge, z = g.METHOD_COLORS[method], FRONTIER_EDGE, 2 + nudge(run)
+        for layer, (paint, grow) in enumerate(((FRONTIER_EDGE_COLOR, edge), (color, 0.0))):
+            zorder = z + layer * 1e-9   # the colour just over its own outline, under any point above
+            if ci_keys:
+                ci.errorbars(ax, [run], x_key, y_key, ci_keys, paint, xscale, yscale,
+                             width=CI_WIDTH + 2 * grow, capsize=CI_CAPSIZE + grow if CI_CAPSIZE else 0,
+                             alpha=1.0, zorder=zorder)
+            draw([run], linestyle='none', marker=marker_for(method),
+                 markersize=MARKER_SIZE + (edge if grow else -edge),
+                 markerfacecolor=paint, markeredgewidth=0, zorder=zorder)
+
+    global_front = on_frontier(pooled, pooled, x_key, y_key) if FRONTIER_EDGE else set()
+
     if GLOBAL_FRONTIER:
         front = frontier(pooled, x_key, y_key, name=f'all/{dataset}')
         for run in front:
@@ -464,18 +557,24 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
     for method, runs in shown.items():
         color = g.METHOD_COLORS[method]
         if faded[method]:
-            draw(faded[method], linestyle='none', alpha=DOMINATED_ALPHA,
-                 **marker_style(method, MARKER_SIZE * DOMINATED_SIZE))
+            if CI_POINTS == 'all':
+                draw_ci(faded[method], color, alpha=CI_ALPHA * DOMINATED_ALPHA)
+            draw_markers(faded[method], method, MARKER_SIZE * DOMINATED_SIZE, alpha=DOMINATED_ALPHA)
+        outlined = [r for r in runs if id(r) in global_front]
+        plain = [r for r in runs if id(r) not in global_front]
+        draw_ci(plain, color)
         # the line and the markers are drawn separately: the line follows the
         # method's frontier, the markers cover every config POINTS asks for, and
         # a frontier down to one point would only draw a stub of a line
         if METHOD_LINES and len(fronts[method]) > 1:
             draw(fronts[method], color=color, linewidth=LINE_WIDTH, linestyle='-', marker='',
                  drawstyle=step_style(x_key) if STEP else 'default', zorder=2)
-        draw(runs, linestyle='none', **marker_style(method))
+        draw_markers(plain, method)
+        for run in outlined:
+            draw_outlined(run, method)
 
-    setup_axis(ax, 'x', xspec, [r[x_key] * xscale for r in every])
-    setup_axis(ax, 'y', yspec, [r[y_key] * yscale for r in every])
+    setup_axis(ax, 'x', xspec, [r[x_key] * xscale for r in every] + ci.extent(every, x_key, xscale))
+    setup_axis(ax, 'y', yspec, [r[y_key] * yscale for r in every] + ci.extent(every, y_key, yscale))
     ax.tick_params(labelsize=TICK_SIZE)
     ax.grid(True, which='major')
 
@@ -546,7 +645,7 @@ def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
 
     drawn = draw_panel(ax, per_method, dataset, x_key, y_key)
     if TITLE:
-        ax.set_title(f"{g.DATASET_LABELS.get(dataset, dataset)} Pareto Frontier", fontsize=TITLE_SIZE)
+        ax.set_title(f"{g.DATASET_LABELS.get(dataset, dataset)} Pareto Frontier", fontsize=TITLE_SIZE, pad=TITLE_PAD)
     if LEGEND:
         combined_legend(fig, drawn)   # the methods drawn and the global frontier (LEGEND_ROWS)
 

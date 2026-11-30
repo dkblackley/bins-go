@@ -43,14 +43,14 @@ MIN_MRR = 0.01                          # drop runs whose rounded-down MRR@10 (n
 # and NQ have no valid grid on multiples of 0.05, hence the odd offsets. A dataset not listed gets auto_targets():
 # every multiple of AUTO_STEP that every method has a config at.
 TARGETS = {
-    'scifact':      [0.45, 0.5, 0.55, 0.6],   # 0.05 step (all Bin)
+    'scifact':      [0.6, 0.65, 0.7, 0.75],   # 0.05 step (all Bin)
     'fever':        [0.65, 0.70, 0.75, 0.80],   # 0.05 step: Bin, Bin, Bin, Tree
     # 'scifact':        [0.45, 0.55, 0.65, 0.75],   # 0.1 step, TOL_SCALE 1.1 (+/- 10%): all Bin
     # 'fever':          [0.10, 0.20, 0.30, 0.40],
     # 'nq':           [0.5, 0.55, 0.6, 0.65],     # fails: PACMANN fastest at 0.55 (0.40-0.55 at any window), no Bin config at 0.65
     # 'nq':           [0.18, 0.23, 0.28, 0.33],   # 0.05 step at +/- 0.01 (all Bin)
     'nq':             [0.20, 0.25, 0.30, 0.35],   # 0.05 step, TOL_BY_DATASET +/- 0.02: all Bin
-    'msmarco':        [0.25, 0.30, 0.35, 0.40],
+    'msmarco':        [0.15, 0.2, 0.25, 0.30],
     'msmarco-v2-25m': [0.10, 0.15, 0.20, 0.25],
     'msmarco-v2-50m': [0.10, 0.15, 0.20, 0.25],
 }
@@ -67,7 +67,7 @@ PICK_BY = 'wan_time' # the candidate with the lowest of this is the pick (ties: 
 # CONFIG: THE AXES
 # ======================================================================
 
-X_LABEL = 'Fixed Recall@10'
+X_LABEL = 'Recall@10'
 X_PAD = 0.2         # x margin either side of the first / last target, in units of the gap between targets
 X_CATEGORICAL = False    # True: targets evenly spaced in order (uneven targets like 3.3 / 3.7 GB stop colliding)
 X_TICK_ROTATION = 0      # degrees, e.g. 45 when the tick labels run into each other

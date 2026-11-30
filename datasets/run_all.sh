@@ -54,6 +54,8 @@ export DATASETS_ROOT="${DATASETS_ROOT:-../datasets}"
 export DATASET_DIR="$DATASETS_ROOT"
 
 STAGES="${STAGES:-prep embed tree-db bins-index bins pacmann tree}"
+# CPUs (= threads: GOMAXPROCS, tree --pir-threads) for every bins / pacmann / tree job; CPUS=n to change it
+CPUS="${CPUS:-15}"
 has() { [[ " $STAGES " == *" $1 "* ]]; }
 mkdir -p logs
 
@@ -182,7 +184,7 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
         for (( off = 0; off < n; off += chunk )); do
             local m=$(( n - off < chunk ? n - off : chunk )) jid
             jid=$(submit "$deps" --export=ALL,CONFIG_LIST="$f",ARRAY_OFFSET=$off --array=0-$((m - 1)) \
-                 --partition="$part" --mem="${gb}G" --time="$(slurm_time "$min")" \
+                 --partition="$part" --mem="${gb}G" --time="$(slurm_time "$min")" --cpus-per-task="$CPUS" \
                  --job-name="${method}_${d}_${gb}G$SFX" "$script")
             # which list + offset this array runs, so queued_dirs (slurm_common.sh) can map its tasks to configs
             [[ -n "${DRY_RUN:-}" ]] || printf '%s\t%s\t%s\n' "$jid" "$f" "$off" >> "$SUBMITTED_FILE"
@@ -291,11 +293,16 @@ submit_dataset() {
             big=(--partition="$(partition_for "$pg")" --mem="${pg}G" --time="$(slurm_time "$pm")")
         elif is_big "$d"; then
             big=(--partition=bigmem --mem=1500G)
+        else
+            # real: sized from the measured real runs (slurm_common.sh pacmann_real_model), not the flat 120 GB / 5 h
+            local pg pm; read -r pg pm <<< "$(pacmann_real_model "$d")"
+            pg=$(mem_bucket "$pg"); pm=$(time_bucket "$pm")
+            big=(--partition="$(partition_for "$pg")" --mem="${pg}G" --time="$(slurm_time "$pm")")
         fi
         if [[ -z "$todo" ]]; then
             echo "  pacmann  SKIPPED: all $n configs finished or already queued"
         else
-            echo "  pacmann  $(submit "$embed" --export=ALL,PACMANN_DATASETS="$d",PACMANN_GRID="$PACMANN_GRID" --array="$todo" "${big[@]}" \
+            echo "  pacmann  $(submit "$embed" --export=ALL,PACMANN_DATASETS="$d",PACMANN_GRID="$PACMANN_GRID" --array="$todo" "${big[@]}" --cpus-per-task="$CPUS" \
                  --job-name="pacmann_${d}_$PACMANN_GRID$SFX" run_pacmann.slurm) ($(pacmann_count "$todo") of $n tasks: $todo)"
         fi
     fi
