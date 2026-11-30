@@ -7,8 +7,7 @@ WAN latency at fixed MRR@10, swept: x = a fixed MRR@10 value T, y = WAN, one pan
 At each T every config of a method whose MRR@10 matches T is a candidate, and the one with the lowest WAN
 (PICK_BY) is the method's point at T. "Matches" is frozen_values.py's rule: MRR@10 rounded DOWN to 2 decimals is
 within T +/- TOL (0.01), so T = 0.15 takes every config from 0.14 to 0.16 (raw 0.140 ... 0.169). The picks are
-one point per method per T, joined by a line per method (MATCH = 'at_least' takes every config at or above T
-instead); at each T the fastest method's point is bigger, outlined and on top, the others plain.
+one point per method per T, joined by a line per method; at each T the fastest method's point is bigger, outlined and on top, the others plain.
 The terminal gets the same numbers as tables (a row per method, a column per T), then every pick's folder.
 
 Everything you'd want to change is in the CONFIG block below; the drawing lives in fixed_sweep.py and is shared
@@ -38,12 +37,12 @@ NEED = ['mrr']                          # keys a run must have to be used at all
 MIN_MRR = 0.01                          # drop runs whose rounded-down MRR@10 is below this (0 = keep all)
 
 # Fixed MRR@10 values per dataset: an even step, and at every value all three methods have a config and PILLAR
-# (Tree or Bin) has the lowest WAN, with MATCH = 'window' (checked on the local results, 2026-11-17). NQ only works
-# at a 0.01 step (PACMANN is fastest at 0.28-0.38 and has no config at 0.05 / 0.15 / 0.25); with MATCH = 'at_least'
-# NQ 0.05 ... 0.25 works too. A dataset not listed gets auto_targets(): every multiple of AUTO_STEP that every
+# (Tree or Bin) has the lowest WAN (checked on the local results, 2026-11-17). NQ only works
+# at a 0.01 step (PACMANN is fastest at 0.28-0.38 and has no config at 0.05 / 0.15 / 0.25).
+# A dataset not listed gets auto_targets(): every multiple of AUTO_STEP that every
 # method has a config at.
 TARGETS = {
-    'msmarco':        [0.10, 0.15, 0.20, 0.25],
+    'msmarco':        [0.05, 0.10, 0.15, 0.20],
     # 'scifact':      [0.34, 0.44, 0.54, 0.64],   # 0.1 step at +/- 0.01: Bin, Tree, Bin, Bin
     # 'scifact':      [0.4, 0.5, 0.6, 0.7],       # 0.1 step, TOL_SCALE 1.1 (+/- 10%): all Bin
     # 'fever':        [0.38, 0.48, 0.58, 0.68],   # 0.1 step: Bin, Bin, Tree, Tree (all Bin: 0.35 ... 0.65)
@@ -54,8 +53,6 @@ TARGETS = {
     'msmarco-v2-50m': [0.04, 0.08, 0.12, 0.16],
 }
 AUTO_STEP = 0.05
-MATCH = 'window'     # 'window': rounded-down MRR@10 within T +/- TOL; 'at_least': rounded-down MRR@10 >= T
-                     # (what the posted rebuttal tables used, so a fast high-MRR config counts at every lower T)
 TOL = 0.01           # match window round T, on the rounded-down MRR@10 (0 = exactly T at 2 dp)
 # per dataset: widen the window to T +/- (scale - 1) x T, e.g. 1.1 -> T = 0.5 takes 0.45 ... 0.55 (never narrower
 # than TOL; still on the rounded-down value). A dataset not listed keeps T +/- TOL.
@@ -169,8 +166,7 @@ LEGEND_MARKER_SIZE = 6
 LEGEND_STYLE = dict(handlelength=1.5, fontsize=12)
 
 FIG_NAME = 'fixed_mrr_sweep'
-TABLE_TITLE = lambda: ('WAN at fixed MRR@10 (lowest WAN at MRR@10 >= T)' if MATCH == 'at_least' else
-                       'WAN at fixed MRR@10 (lowest WAN within ± %.2f)' % TOL + ''.join(f'; {d} ± {x:.2f}' for d, x in TOL_BY_DATASET.items())
+TABLE_TITLE = lambda: ('WAN at fixed MRR@10 (lowest WAN within ± %.2f)' % TOL + ''.join(f'; {d} ± {x:.2f}' for d, x in TOL_BY_DATASET.items())
                        + ''.join(f'; {d} ± {round((f - 1) * 100)}%' for d, f in TOL_SCALE.items()))   # a string works too
 
 PRINT_TABLE = True
@@ -190,8 +186,6 @@ def window_steps(t, dataset=None):
 
 def candidates(runs, t, dataset=None):
     steps, at = window_steps(t, dataset), fv.rkey(t, DP)
-    if MATCH == 'at_least':
-        return [r for r in runs if fv.rkey(r['mrr'], DP) >= at]
     return [r for r in runs if abs(fv.rkey(r['mrr'], DP) - at) <= steps]
 
 

@@ -1,19 +1,17 @@
 """
 Equal-quality comparison (rebuttal item A): for a target T, every method uses its
-cheapest config (lowest WAN time) with Recall@10 >= T; the same for MRR@10.
+cheapest config (lowest WAN time) whose Recall@10 matches T (frozen_values.matching:
+within T +/- TOL = 0.005, else +/- 0.01, --tol); the same for MRR@10.
 
     python fixed_score.py
     python fixed_score.py --datasets msmarco nq --cost lan_time
     python fixed_score.py --targets 0.15 0.30          # your own Recall/MRR targets instead
 
-Two targets per dataset and score (floored to DP=2 decimals, so the method
-that sets them still reaches them):
+Two targets per dataset and score (on the DP=2 grid):
 
-  T1  the highest score EVERY method with runs reaches: floor(min over methods
-      of each method's best score).
-  T2  a higher one that only the strongest methods reach: floor(min of PILLAR-
-      Tree's and PACMANN's best scores), if that is above T1. Methods below it
-      are listed as "does not reach".
+  T1  the highest score at which EVERY method with runs has a matching config.
+  T2  the highest score at which PILLAR-Tree and PACMANN both have one, if that
+      is above T1. Methods without a config there are listed as "no config at T".
 
 For each method at each target: config, Recall@10, MRR@10, WAN time, comm KB,
 client storage MB, real/simulated. Then the speed-ups at T1 (PACMANN, Tiptoe,
@@ -22,7 +20,7 @@ which method is alone at the top ("only private method above X" = the second
 best method's best score).
 
 Bins runs dropped by the client storage filter (load_results, 2/3 of the
-embedding DB) are not used; when they reach higher scores than the kept ones
+embedding DB) are not used; when they have higher scores than the kept ones
 the report says so (FILTER_CLIENT_STORAGE=0 to include them).
 
 Writes figures/fixed_score_k<K>.json and .md.
@@ -34,6 +32,7 @@ import logging
 import math
 import os
 
+import frozen_values as fv
 import globals as g
 import load_results
 import plot_utils as pu
@@ -70,9 +69,24 @@ def _row(run):
     return row
 
 
-def cheapest_at(runs, score_key, target, cost_key):
-    ok = [r for r in runs if r[score_key] >= target - 1e-9]
+TOL = fv.TOL   # match window T +/- TOL, falling back to fv.TOL_FALLBACK (frozen_values.matching)
+
+
+def cheapest_at(runs, score_key, target, cost_key, tol=None):
+    ok = fv.matching(runs, target, score_key, tol)[0]
     return min(ok, key=lambda r: (r[cost_key], -r[score_key])) if ok else None
+
+
+def shared_top(by_m, score_key, methods, tol=None):
+    """highest DP-grid value at which every one of methods has a matching config (None if there is none)"""
+    rs = [by_m[m] for m in methods if m in by_m]
+    if not rs:
+        return None
+    top = int(math.floor(min(max(r[score_key] for r in x) for x in rs) * 10 ** DP + 1e-9)) + 2
+    for v in range(top, 0, -1):
+        if all(fv.matching(x, v / 10 ** DP, score_key, tol)[0] for x in rs):
+            return v / 10 ** DP
+    return None
 
 
 def score_block(nested_data, dataset, k, score_key, cost_key, methods, targets=None):
@@ -85,15 +99,15 @@ def score_block(nested_data, dataset, k, score_key, cost_key, methods, targets=N
     if targets:
         tlist = [('given', t) for t in targets]
     else:
-        t1 = floor_dp(min(maxes.values()))
-        tlist = [('T1: every method reaches it', t1)]
-        top = [maxes[m] for m in ('tree', 'pacmann') if m in maxes]
-        if top and floor_dp(min(top)) > t1:
-            tlist.append(('T2: reached by Tree and PACMANN', floor_dp(min(top))))
+        t1 = shared_top(by_m, score_key, list(by_m), TOL)
+        tlist = [('T1: every method has a config at it', t1)] if t1 is not None else []
+        t2 = shared_top(by_m, score_key, [m for m in ('tree', 'pacmann') if m in by_m], TOL)
+        if t2 is not None and (t1 is None or t2 > t1):
+            tlist.append(('T2: Tree and PACMANN have a config at it', t2))
     out = {'score': score_key, 'methods': list(by_m),
            'best': {m: dict(_row(best[m]), score=maxes[m]) for m in by_m}, 'targets': []}
     for name, t in tlist:
-        picks = {m: cheapest_at(rs, score_key, t, cost_key) for m, rs in by_m.items()}
+        picks = {m: cheapest_at(rs, score_key, t, cost_key, TOL) for m, rs in by_m.items()}
         entry = {'name': name, 'target': t, 'methods': {m: (_row(p) if p else None) for m, p in picks.items()}}
         c = {m: p[cost_key] for m, p in picks.items() if p and p[cost_key] > 0}
         sp = {}
@@ -142,13 +156,13 @@ def report_dataset(res, cost_key):
                          f"{n['best_hidden']:.4f} ({n['config']}, {n['client_storage_mb']:.0f} MB client storage) vs "
                          f"{n['kept_best']:.4f} kept. FILTER_CLIENT_STORAGE=0 to include them.")
         for t in b['targets']:
-            lines.append(f"\n{t['name']}: {SCORE_LABEL[score_key]} >= {t['target']:.2f}")
+            lines.append(f"\n{t['name']}: {SCORE_LABEL[score_key]} = {t['target']:.2f} ± {TOL:g}")
             hdr = f"  {'method':<13}{'config':<34}{'Recall@10':>10}{'MRR@10':>9}{'WAN s':>9}{'LAN s':>8}" \
                   f"{'comm KB':>10}{'client MB':>11}  source"
             lines.append(hdr)
             for m, r in t['methods'].items():
                 if r is None:
-                    lines.append(f"  {_label(m):<13}does not reach it")
+                    lines.append(f"  {_label(m):<13}no config at this value")
                     continue
                 lines.append(f"  {_label(m):<13}{r['config']:<34}{_f(r['recall'], '.4f'):>10}{_f(r['mrr'], '.4f'):>9}"
                              f"{_f(r['wan_time'], '.3f'):>9}{_f(r['lan_time'], '.3f'):>8}{_f(r['comm_kb'], '.1f'):>10}"
@@ -171,7 +185,7 @@ def fixed_score(nested_data, datasets=None, k=g.K_MAIN, cost_key=COST_KEY, metho
             res[score_key] = score_block(nested_data, dataset, k, score_key, cost_key, methods or METHODS, targets)
         results[dataset] = res
         texts.append(report_dataset(res, cost_key))
-    text = '# A. Equal-quality comparison (cheapest config at or above each target)\n' + '\n'.join(texts)
+    text = '# A. Equal-quality comparison (cheapest config matching each target)\n' + '\n'.join(texts)
     if not quiet:
         print(text)
     if write:
@@ -190,6 +204,8 @@ if __name__ == '__main__':
     ap.add_argument('--cost', default=COST_KEY, help='run key minimised at each target (wan_time, lan_time, ...)')
     ap.add_argument('--methods', nargs='+', default=METHODS)
     ap.add_argument('--targets', nargs='+', type=float, help='use these targets (same for Recall and MRR)')
+    ap.add_argument('--tol', type=float, default=TOL, help='match window T +/- tol (falls back to +/- 0.01)')
     args = ap.parse_args()
+    TOL = args.tol
     g.setup_logging()
     fixed_score(load_results.load_results(), args.datasets, args.k, args.cost, args.methods, args.targets)

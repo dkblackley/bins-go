@@ -111,7 +111,7 @@ if __name__ == '__main__':
     # -> figures/fixed_mrr_sweep_<d1>_<d2>.pdf
     plot_fixed_mrr.make_plots(all_data)
     # WAN and MRR@10 at a sweep of fixed client storage (Bin vs PACMANN, MS MARCO + v2 25M/50M) -> figures/fixed_storage_sweep_wan_time.pdf + _mrr.pdf
-    plot_fixed_storage.make_plots(nested_data)
-    plot_fixed_recall.make_plots(all_data)
+    # plot_fixed_storage.make_plots(nested_data)
+    # plot_fixed_recall.make_plots(all_data)
 
     print(f"Done, figures in {g.FIGURE_DIR}")

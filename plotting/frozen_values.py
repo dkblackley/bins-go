@@ -1,11 +1,14 @@
 """
 One frozen value, identical on every dataset (rebuttal item A, replaces
-fixed_score.py's per-dataset targets). Tiptoe and Coeus are left out. Every
-value is rounded DOWN to DP (2) decimals (0.199 -> 0.19), and "identical" means
-identical after that, up to a window of +/- TOL (0.01, --tol; 0 = exact): a
-frozen MRR@10 of 0.37 +/- 0.01 picks, for every method on every dataset, a
-config whose rounded-down MRR@10 is 0.36, 0.37 or 0.38 -- not any one above
-0.37. WAN is matched on the raw time instead: W is a multiple of 0.1 s
+fixed_score.py's per-dataset targets). Tiptoe and Coeus are left out. A run is
+"at" a frozen MRR@10 / Recall@10 value T in two steps (matching(), used by every
+fixed-score script):
+  1. within T +/- TOL (0.005, --tol) on the raw score: T = 0.37 takes 0.365 ... 0.375;
+  2. only if a method has no such run there: T +/- TOL_FALLBACK (0.01,
+     --tol-fallback; 0 = no fallback), also on the raw score: 0.360 ... 0.380.
+Never a run merely above T. T itself is chosen at TOL if every method has a run at
+it there, else with the fallback; picks that needed the fallback are marked (±0.01).
+WAN is matched on the raw time instead: W is a multiple of 0.1 s
 (WAN_DP = 1 decimal) and a run matches when |WAN - W| <= WAN_TOL (0.05 s,
 --wan-tol).
 
@@ -98,7 +101,8 @@ PICK_BY = 'wan_time'    # what "cheapest" means in the score freeze; 'client_sto
 PICK_BY_CHOICES = ['wan_time', 'client_storage_mb', 'lan_time', 'comm_kb']
 COST_LABEL = {'wan_time': 'WAN', 'client_storage_mb': 'client storage', 'lan_time': 'LAN', 'comm_kb': 'communication'}
 DP = 2            # every value is rounded down (truncated) to this many decimals; frozen values match at this precision
-TOL = 0.01        # a run matches a frozen MRR@10 / Recall@10 value T when its rounded value is within T ± TOL
+TOL = 0.005       # a run matches a frozen MRR@10 / Recall@10 value T when its raw value is within T ± TOL ...
+TOL_FALLBACK = 0.01   # ... or, only for a method with no such run, its raw value within T ± this (None/0 = off)
 WAN_DP = 1        # WAN values are rounded down to this many decimals
 WAN_TOL = 0.05    # a run matches a frozen WAN value W when |raw WAN - W| <= WAN_TOL (s/query)
 # hardcoded WAN comparison per pair: ('closest', W) = run closest to W within W ± WAN_TOL;
@@ -125,6 +129,31 @@ def rkey(x, dp=DP):
     """x rounded down to dp decimals (0.199 -> 19), as an int (x 10^dp) so equal values compare equal.
     The 1e-9 keeps floats like 0.29 (stored as 0.28999...) from dropping a step."""
     return int(math.floor(x * 10 ** dp + 1e-9))
+
+
+def matches(x, t, tol=None, dp=DP):
+    """THE rule for "a run is at score T" in every plotting script (no script picks by score >= T any more): the raw
+    score within t +/- tol, symmetric (0.15 +/- 0.01 takes 0.140 ... 0.160). tol None = TOL. dp is unused (kept for
+    callers); the 1e-9 keeps a float like 0.155 (stored as 0.15499...) inside a 0.005 window."""
+    tol = TOL if tol is None else tol
+    return abs(x - t) <= tol + 1e-9
+
+
+def fallback_for(tol):
+    """the fallback window that goes with a primary window tol (none if tol is already at least TOL_FALLBACK)"""
+    return TOL_FALLBACK if TOL_FALLBACK and TOL_FALLBACK > (TOL if tol is None else tol) else None
+
+
+def matching(runs, t, key='mrr', tol=None, fallback='auto', dp=DP):
+    """(runs at t, window used): the runs whose key matches t within tol; if there are none, within fallback
+    ('auto' = fallback_for(tol), None = no fallback). ([], None) if neither window has a run."""
+    tol = TOL if tol is None else tol
+    fallback = fallback_for(tol) if fallback == 'auto' else fallback
+    for w in [tol] + ([fallback] if fallback else []):
+        at = [r for r in runs if pu.is_number(r.get(key)) and matches(r[key], t, w, dp)]
+        if at:
+            return at, w
+    return [], None
 
 
 def r2(x, dp=DP):
@@ -176,40 +205,50 @@ def _cost(r, key):
     return v if pu.is_number(v) else math.inf   # a run without this cost is never the cheapest
 
 
-def exact_freeze(by, group, datasets, match_key, pick_key, target=None, tol=0.0, dp=DP, pick_by=None):
-    """One value T of match_key (rounded down to dp) for every (method, dataset); a run matches when its rounded
-    value is within tol of T. Among the matching runs: the cheapest (score freeze) or the one closest to T, ties to
-    the best pick_key (WAN freeze)."""
-    kind = 'wan' if match_key == COST_KEY else 'score'
-    if kind == 'wan':
-        return _wan_freeze(by, group, datasets, pick_key, target, tol, dp)
-    steps = rkey(tol, dp)
+def exact_freeze(by, group, datasets, match_key, pick_key, target=None, tol=None, dp=DP, pick_by=None,
+                 fallback='auto'):
+    """One value T of match_key (on the 10^-dp grid) for every (method, dataset); a run is at T per matching():
+    within tol, else (that method only) within the fallback window. T = the highest value every pair has a run at
+    within tol alone; if none, the highest with the fallback; if none, the value the most pairs have a run at.
+    Among the runs at T, each method takes its cheapest (PICK_BY). (A WAN match_key goes to _wan_freeze.)"""
+    if match_key == COST_KEY:
+        return _wan_freeze(by, group, datasets, pick_key, target, WAN_TOL if tol is None else tol, dp)
+    tol = TOL if tol is None else tol
+    fb = fallback_for(tol) if fallback == 'auto' else fallback
     pairs = [(m, d) for m in group for d in datasets if by[m][d]]   # no runs at all ('—'): left out
-    avail = {p: {rkey(r[match_key], dp) for r in by[p[0]][p[1]]} for p in pairs}
-    cands = set().union(*avail.values())
-    cands = set().union(*({v + i for i in range(-steps, steps + 1)} for v in cands))
-    cover = {v: sum(1 for vals in avail.values() if any(abs(x - v) <= steps for x in vals)) for v in cands}
-    common = sorted(v for v in cands if cover[v] == len(pairs) and v >= 0)
+    reach = rkey(max(tol, fb or 0), dp) + 2
+
+    def values(runs, w):   # grid values (x 10^dp) that some run matches within w
+        return {v for r in runs for v in range(rkey(r[match_key], dp) - reach, rkey(r[match_key], dp) + reach + 1)
+                if v >= 0 and matches(r[match_key], v / 10 ** dp, w, dp)}
+
+    at_tol = {p: values(by[p[0]][p[1]], tol) for p in pairs}
+    at_fb = {p: at_tol[p] | (values(by[p[0]][p[1]], fb) if fb else set()) for p in pairs}
+    grid = sorted(set().union(*at_fb.values())) if pairs else []
+
+    def cover(v, fallback_ok):
+        return sum(1 for p in pairs if v in (at_fb if fallback_ok else at_tol)[p])
+
+    strict = [v for v in grid if cover(v, False) == len(pairs)]
+    loose = [v for v in grid if cover(v, True) == len(pairs)] if fb else strict
     if target is not None:
-        t = rkey(target, dp)
-    elif common:   # highest shared score / lowest shared WAN
-        t = common[0] if kind == 'wan' else common[-1]
-    else:          # nothing shared by every pair: the value shared by the most (highest score / lowest WAN among those)
-        t = max((v for v in cands if v >= 0), key=lambda v: (cover[v], -v if kind == 'wan' else v))
-    picks = {}
+        t = int(round(target * 10 ** dp))
+    elif strict:
+        t = strict[-1]
+    elif loose:
+        t = loose[-1]
+    else:          # nothing shared by every pair: the value the most pairs have a run at (ties: the higher one)
+        t = max(grid, key=lambda v: (cover(v, True), v)) if grid else 0
+    picks, used = {}, {}
     for m, d in pairs:
-        at = [r for r in by[m][d] if abs(rkey(r[match_key], dp) - t) <= steps]
-        if not at:
-            picks[(m, d)] = None
-        elif kind == 'score':
-            picks[(m, d)] = min(at, key=lambda r: (_cost(r, pick_by or PICK_BY), r[COST_KEY], -r[match_key]))
-        else:
-            w = t / 10 ** dp
-            picks[(m, d)] = min(at, key=lambda r: (abs(r[COST_KEY] - w), -r[pick_key], -r['recall']))
-    return {'kind': kind, 'match': match_key, 'score': pick_key, 'pick_by': pick_by or PICK_BY,
-            'value': t / 10 ** dp, 'tol': steps / 10 ** dp,
-            'dp': dp, 'common': [c / 10 ** dp for c in common], 'covered': sum(1 for p in picks.values() if p),
-            'pairs': len(pairs), 'picks': picks}
+        at, w = matching(by[m][d], t / 10 ** dp, match_key, tol, fb, dp)
+        picks[(m, d)] = min(at, key=lambda r: (_cost(r, pick_by or PICK_BY), r[COST_KEY], -r[match_key])) if at else None
+        if at:
+            used[(m, d)] = w
+    return {'kind': 'score', 'match': match_key, 'score': pick_key, 'pick_by': pick_by or PICK_BY,
+            'value': t / 10 ** dp, 'tol': tol, 'fallback': fb, 'tol_used': used,
+            'dp': dp, 'common': [c / 10 ** dp for c in strict], 'common_fallback': [c / 10 ** dp for c in loose if c not in strict],
+            'covered': sum(1 for p in picks.values() if p), 'pairs': len(pairs), 'picks': picks}
 
 
 def _wan_freeze(by, group, datasets, pick_key, target, tol, dp, mode='closest'):
@@ -263,7 +302,11 @@ def _table(res, group, datasets):
             if p is None:
                 out.append(f'| {D(d)} | {L(m)} | no run at this value (within the window) |' + ' |' * 7)
                 continue
-            out.append(f"| {D(d)} | {L(m)} | `{p['config']}` | {r2(p['mrr'])} | {r2(p['recall'])} | "
+            sc = {k: r2(p[k]) for k in ('mrr', 'recall')}
+            if res['kind'] == 'score':   # the matched score at 3 dp (a +/- 0.005 match is invisible at 2), + fallback mark
+                w = res.get('tol_used', {}).get((m, d))
+                sc[res['match']] = f"{p[res['match']]:.3f}" + (f' (±{w:g})' if w is not None and w != res['tol'] else '')
+            out.append(f"| {D(d)} | {L(m)} | `{p['config']}` | {sc['mrr']} | {sc['recall']} | "
                        f"{r2(p['wan_time'])} | {r2(p.get('lan_time'))} | {_f(p.get('comm_kb'), '.1f')} | "
                        f"{_f(p.get('client_storage_mb'), '.1f')} | {p.get('source', 'real')} |")
     return out
@@ -312,13 +355,16 @@ def _vt(res):
     dp = res.get('dp', DP)
     if res.get('mode') == 'budget':
         return '≤ ' + r2(res['value'], dp)
-    return r2(res['value'], dp) + (f" ± {res['tol']:g}" if res['tol'] else '')
+    out = r2(res['value'], dp) + (f" ± {res['tol']:g}" if res['tol'] else '')
+    n_fb = sum(1 for w in res.get('tol_used', {}).values() if w != res['tol'])
+    return out + (f" (± {res['fallback']:g} for {n_fb})" if n_fb else '')
 
 
 def _header(res):
     v = _vt(res)
     if res['kind'] == 'score':
-        h = f"#### Frozen {SCORE_LABEL[res['match']]} = {v} (every pick is at {v}; lowest {COST_LABEL.get(res['pick_by'], res['pick_by'])} among those runs)"
+        h = (f"#### Frozen {SCORE_LABEL[res['match']]} = {v} (lowest {COST_LABEL.get(res['pick_by'], res['pick_by'])} among "
+             f"each method's runs at it; a pick marked (±{res.get('fallback') or 0:g}) had no run within ± {res['tol']:g})")
         name = SCORE_LABEL[res['match']]
     elif res.get('mode') == 'budget':
         h = f"#### WAN budget {v} s/query (each method's best {SCORE_LABEL[res['score']]} within it)"
@@ -333,6 +379,9 @@ def _header(res):
         note = f"{name} values every method has a run at{within}, on every dataset: {', '.join(r2(c, dp) for c in res['common'])}."
     else:
         note = f"No {name} value is shared{within} by every method on every dataset."
+    if res.get('common_fallback'):
+        note += (f" Only with the ± {res['fallback']:g} fallback for the methods that need it: "
+                 f"{', '.join(r2(c, dp) for c in res['common_fallback'])}.")
     if res['covered'] < res['pairs']:
         note += f" {v} is hit by {res['covered']}/{res['pairs']} method-dataset pairs."
     return h, note
@@ -405,12 +454,14 @@ def frozen_values(nested_data, datasets=None, k=g.K_MAIN, groups=None, mrr_targe
         auto_lines.append('')
         datasets = (chosen or cands) + [d for d in partial_datasets if d in datasets and d not in (chosen or cands)]
     lines = [f'# A. Frozen values across datasets (k={k}; Tiptoe and Coeus excluded)', '',
-             f'One value for every method on every dataset (values rounded down to {DP} decimals; a run matches when '
-             f'it is within ± {tol:.{DP}f} of an MRR@10 / Recall@10 value, ± {wan_tol:g} s of a WAN value (raw time; WAN values are multiples of 0.1 s)): an '
+             f'One value for every method on every dataset (a run matches an MRR@10 / Recall@10 value T when it is '
+             f'within T ± {tol:g}' + (f', or, for a method with no such run, within ± {fallback_for(tol):g} (marked); both on the raw '
+             f'score' if fallback_for(tol) else ' on the raw score') + f'; a WAN value when within ± {wan_tol:g} s '
+             f'(raw time; WAN values are multiples of 0.1 s)): an '
              f'MRR@10 / Recall@10 value (each method\'s matching run with the lowest {COST_LABEL.get(pick_by, pick_by)}) or a WAN latency (each method\'s matching '
              'run closest to it). '
-             'Computed values: the highest score / lowest WAN that every method has a run at on every dataset (if '
-             'none, the value shared by the most method-dataset pairs). Coverage in brackets when not complete.', '']
+             'Computed values: the highest score / lowest WAN that every method has a run at on every dataset (a score '
+             'needing no fallback first; if none, the value shared by the most method-dataset pairs). Coverage in brackets when not complete.', '']
     rules = ([f'MRR@{k} below {min_mrr:.{DP}f}'] if min_mrr else []) + (['dominated'] if drop_dominated else [])
     if rules:
         lines += [f"Runs dropped ({' / '.join(rules)}, the latter for the WAN freeze only): " +
@@ -448,6 +499,8 @@ def frozen_values(nested_data, datasets=None, k=g.K_MAIN, groups=None, mrr_targe
                        f"{fmt('score', 'recall')} | {fmt('wan', 'mrr')} |")
         js[name] = {'methods': group, 'datasets': used, 'skipped': skipped, 'results': [
             {'kind': r['kind'], 'match': r['match'], 'score': r['score'], 'value': r['value'], 'tol': r['tol'],
+             'fallback': r.get('fallback'),
+             'tol_used': {f'{m}/{d}': w for (m, d), w in r.get('tol_used', {}).items()},
              'common': r['common'],
              'covered': r['covered'], 'pairs': r['pairs'],
              'picks': {f'{m}/{d}': (_row(p) if p else None) for (m, d), p in r['picks'].items()}}
@@ -472,10 +525,12 @@ if __name__ == '__main__':
     ap.add_argument('--auto-metrics', nargs='+', choices=['mrr', 'recall', 'wan'], default=AUTO_METRICS,
                     help='metrics that must be fully shared in both pairs on the selected datasets')
     ap.add_argument('-k', type=int, default=g.K_MAIN)
-    ap.add_argument('--mrr', nargs='+', type=float, help='MRR@10 values (matched at 2 dp) instead of the computed one')
-    ap.add_argument('--recall', nargs='+', type=float, help='Recall@10 values (matched at 2 dp) instead of the computed one')
+    ap.add_argument('--mrr', nargs='+', type=float, help='MRR@10 values (matched within --tol) instead of the computed one')
+    ap.add_argument('--recall', nargs='+', type=float, help='Recall@10 values (matched within --tol) instead of the computed one')
     ap.add_argument('--wan', nargs='+', type=float, help='WAN latencies (s/query, multiples of 0.1) instead of the computed one')
-    ap.add_argument('--tol', type=float, default=TOL, help='MRR@10 / Recall@10 match window, T +/- tol (0 = exact)')
+    ap.add_argument('--tol', type=float, default=TOL, help='MRR@10 / Recall@10 match window, T +/- tol on the raw score (0 = exact)')
+    ap.add_argument('--tol-fallback', type=float, default=TOL_FALLBACK,
+                    help='window for a method with no run within --tol (raw score; 0 = no fallback)')
     ap.add_argument('--wan-tol', type=float, default=WAN_TOL, help='WAN match window in s, W +/- tol (0 = exact)')
     ap.add_argument('--min-mrr', type=float, default=MIN_MRR, help='drop runs with MRR@10 below this (0 = no floor)')
     ap.add_argument('--pick-by', choices=PICK_BY_CHOICES, default=PICK_BY,
@@ -487,6 +542,7 @@ if __name__ == '__main__':
                     help="datasets kept even if some method has no runs there (its rows show '—'), e.g. msmarco-v2")
     ap.add_argument('--keep-dominated', action='store_true', help='keep runs that another run beats on WAN, MRR and Recall')
     args = ap.parse_args()
+    TOL_FALLBACK = args.tol_fallback or None
     g.setup_logging()
     frozen_values(load_results.load_results(only_grid=False), args.datasets, args.k, groups=GROUP_SETS[args.groups],
                   suffix='' if args.groups == 'pairs' else f'_{args.groups}', mrr_targets=args.mrr,

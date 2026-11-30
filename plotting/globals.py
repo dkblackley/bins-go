@@ -121,6 +121,8 @@ EMBED_DB_MB = {
 # PILLAR-Tree the per-stage refresh counts every tree run records (Stage<N>TotalPreProc x Stage<N>DBSizeInBytesMB).
 # Older PILLAR-Bin / PACMANN runs recorded no count: PREPROC_MISSING='drop' (default) leaves them out so no method is
 # compared with its refreshes against one without; 'keep' keeps them online-only (and logs how many).
+# Tiptoe: INCLUDE_PREPROC=1 also adds its per-query token's WAN / LAN (TiptoeOffline*Time); the token's bytes are
+# always in its comm_kb. Coeus has no offline phase.
 INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '0') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
 FIGURE_DIR = os.path.join(_HERE, 'figures')
@@ -168,7 +170,7 @@ METHOD_ORDER = ['bins'] + TEXT_BINS + ['tree', 'pacmann'] + EXTRA_BASELINES   # 
 METHOD_LABELS = {'bins': 'PILLAR-Bin', 'bins-text': 'PILLAR-Bin (text)', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN',
                  'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
 METHOD_COLORS = {'bins': '#009E73', 'bins-text': '#000000', 'tree': '#E69F00', 'pacmann': '#0072B2',
-                 'coeus': '#D55E00', 'tiptoe': '#CC79A7'}
+                 'coeus': '#111111', 'tiptoe': '#CC79A7'}
 # Okabe-Ito has 8 colours, so the baselines reuse ones from elsewhere that never
 # share a figure with a method comparison: Coeus = VEC_COLORS[0] (bins-only
 # plots), Tiptoe = DATASET_COLORS['msmarco']. Sky blue (#56B4E9) is left out
@@ -207,7 +209,8 @@ def _parse_datasets(text):
 #   DATASETS=new python main.py              nq, fever and the three MS MARCO v2 sizes
 #   DATASETS=nq,msmarco-v2-25m python main.py
 #   DATASETS=all python main.py              (groups: paper, new, v2, all; mix them with names)
-DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
+# DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
+DATASETS = _parse_datasets(os.environ.get('DATASETS', 'scifact,msmarco'))
 
 DATASET_LABELS = {'msmarco': 'MS MARCO', 'scifact': 'SciFact', 'nq': 'NQ', 'fever': 'FEVER',
                   'dbpedia-entity': 'DBPedia', 'msmarco-v2-25m': 'MS MARCO v2 (25M)',

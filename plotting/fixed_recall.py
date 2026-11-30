@@ -1,6 +1,6 @@
 """
-Fixed-recall comparison: pick one recall level that every method reaches and
-compare what each method pays to get there.
+Fixed-recall comparison: pick one recall level that every method has a config at
+and compare what each method pays for it.
 
     python fixed_recall.py                  # k = g.K_MAIN, cost = wan_time
     python fixed_recall.py --k 100 --cost comm_kb
@@ -9,8 +9,8 @@ compare what each method pays to get there.
 
 Writes figures/fixed_recall_k<K>.json and prints a table per dataset.
 
-THREE LEVELS PER DATASET
-------------------------
+TWO LEVELS PER DATASET
+----------------------
 Recall is rounded to DP decimal places (3, falling back to 2 if no value is
 shared at 3dp). For each method the "levels" are the rounded recalls of its
 configs.
@@ -18,11 +18,7 @@ configs.
   lowest_common    the lowest rounded recall that every method has a config
                    at exactly. This is the literal "same recall" comparison.
   highest_common   the highest such value, i.e. the fairest exact match.
-  reachable        floor(min over methods of max recall) at DP: the highest
-                   recall every method can reach. Each method then uses its
-                   cheapest config with recall >= that level, so methods may
-                   overshoot it slightly. This is the usual "cost at fixed
-                   quality" comparison and always exists.
+(There is no "recall >= level" pick: configs only count at a matching recall.)
 
 If several configs of a method qualify, the cheapest on COST_KEY is used, and
 its folder is printed so `python load_results.py <folder>` shows the full run.
@@ -74,11 +70,6 @@ def _pick_exact(runs_by_method, level, dp, cost_key):
             for m, runs in runs_by_method.items()}
 
 
-def _pick_at_least(runs_by_method, target, cost_key):
-    return {m: _row(_cheapest([r for r in runs if r[RECALL_KEY] >= target - 1e-9], cost_key))
-            for m, runs in runs_by_method.items()}
-
-
 def fixed_recall_dataset(nested_data, dataset, k, cost_key=COST_KEY, decimals=DECIMALS, methods=None):
     runs_by_method = {}
     for method in methods or METHODS:
@@ -107,12 +98,6 @@ def fixed_recall_dataset(nested_data, dataset, k, cost_key=COST_KEY, decimals=DE
                                  'methods': _pick_exact(runs_by_method, common[-1], dp, cost_key)}
     else:
         log.warning("%s: no recall value shared by every method at %s dp", dataset, decimals)
-
-    # At-least match: the highest level every method can reach.
-    dp_reach = decimals[0]
-    target = math.floor(min(out['max_recall'].values()) * 10 ** dp_reach + 1e-9) / 10 ** dp_reach
-    out['reachable'] = {'recall': target, 'dp': dp_reach,
-                        'methods': _pick_at_least(runs_by_method, target, cost_key)}
     return out
 
 
@@ -149,11 +134,11 @@ def print_table(res):
     shown = res['common_levels'] if len(res['common_levels']) <= 12 else \
         res['common_levels'][:6] + ['...'] + res['common_levels'][-6:]
     print(f"recalls shared by every method at {res['dp']}dp: {shown or 'none'}")
-    for name in ('lowest_common', 'highest_common', 'reachable'):
+    for name in ('lowest_common', 'highest_common'):
         if name not in res:
             continue
         block = res[name]
-        print(f"\n  {name} (recall {'>=' if name == 'reachable' else '='} {block['recall']})")
+        print(f"\n  {name} (recall = {block['recall']})")
         print('  ' + f"{'method':<14}" + ''.join(f'{c:>18}' for c in cols) + '  folder')
         for method, row in block['methods'].items():
             print('  ' + f'{g.METHOD_LABELS.get(method, method):<14}' +

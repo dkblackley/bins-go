@@ -3,16 +3,15 @@ Fixed-MRR@10 sweep: for every target T in a range, each method's lowest-WAN conf
 dataset, to find the targets where PILLAR-Bin / PILLAR-Tree vs PACMANN / Tiptoe / Coeus tell the same story
 everywhere. Runs are loaded exactly as in working_rebuttal.py (same CONFIG: storage filter, Tiptoe token, MIN_MRR).
 
-    python mrr_sweep.py                                  # T = 0.05 .. 0.25, rule atleast, filter off
+    python mrr_sweep.py                                  # T = 0.05 .. 0.25, filter off
     python mrr_sweep.py --from 0.10 --to 0.20 --show 0.10 0.16
-    python mrr_sweep.py --rule window --storage-filter on
+    python mrr_sweep.py --tol 0.005 --storage-filter on
 
-Rules (MRR@10 rounded down to 2 dp, as everywhere else):
-  atleast  the lowest-WAN config with MRR@10 >= T (a method whose cheapest config is already above T keeps it)
-  window   the lowest-WAN config with |MRR@10 - T| <= TOL (0.01)
-A method with no config meeting the rule shows '—' with the best MRR@10 it reaches.
+Rule: the lowest-WAN config whose MRR@10 matches T (frozen_values.matching: within T +/- TOL = 0.005, --tol;
+a method with nothing there falls back to +/- 0.01; both on the raw score). A method with no config in either window
+shows '—' with its best MRR@10.
 
-Writes figures/mrr_sweep_k<K>[_window][_filter_on].md.
+Writes figures/mrr_sweep_k<K>[_tol<TOL>][_filter_on].md.
 """
 
 import argparse
@@ -29,15 +28,12 @@ L = wr.L
 D = {'msmarco': 'MS MARCO', 'scifact': 'SciFact', 'fever': 'FEVER', 'nq': 'NQ'}
 
 
-def picks(R, T, rule):
+def picks(R, T, tol):
     out = {}
     for d in DATASETS:
         for m in METHODS:
             rs = R.get(m, d)
-            if rule == 'window':
-                ok = [r for r in rs if abs(fv.rkey(r['mrr']) - fv.rkey(T)) <= fv.rkey(wr.TOL)]
-            else:
-                ok = [r for r in rs if fv.rkey(r['mrr']) >= fv.rkey(T)]
+            ok = fv.matching(rs, T, 'mrr', tol)[0]
             best = max(rs, key=lambda r: r['mrr']) if rs else None
             out[(d, m)] = (min(ok, key=lambda r: (r['wan_time'], -r['mrr'])) if ok else None, best)
     return out
@@ -53,23 +49,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--from', dest='lo', type=float, default=0.05)
     ap.add_argument('--to', dest='hi', type=float, default=0.25)
-    ap.add_argument('--rule', choices=['atleast', 'window'], default='atleast')
+    ap.add_argument('--tol', type=float, default=wr.TOL, help='match window T +/- tol (falls back to +/- 0.01)')
     ap.add_argument('--storage-filter', choices=['off', 'on'], default=wr.STORAGE_FILTER)
     ap.add_argument('--show', nargs='*', type=float, help='targets to print as a per-method WAN table '
-                    '(default: the highest T every method reaches on every dataset)')
+                    '(default: the highest T every method has a config at on every dataset)')
     args = ap.parse_args()
     g.setup_logging()
     R = wr.Runs(wr.load([args.storage_filter], [])[args.storage_filter])
     ts = [x / 100 for x in range(fv.rkey(args.lo), fv.rkey(args.hi) + 1)]
-    P = {T: picks(R, T, args.rule) for T in ts}
+    P = {T: picks(R, T, args.tol) for T in ts}
     f2 = fv.r2
-    out = [f'# Fixed-MRR@10 sweep (k={wr.K}, rule {args.rule}, client-storage filter {args.storage_filter}, '
+    out = [f'# Fixed-MRR@10 sweep (k={wr.K}, MRR@10 within T ± {args.tol:g}, client-storage filter {args.storage_filter}, '
            f"Tiptoe token {'in' if wr.TIPTOE_TOKEN else 'out of'} its WAN)", '',
-           'Best MRR@10 each method reaches: ' + '; '.join(
+           'Best MRR@10 of each method: ' + '; '.join(
                f"{D[d]} " + ', '.join(f"{L(m)} {f2(P[ts[0]][(d, m)][1]['mrr']) if P[ts[0]][(d, m)][1] else 'n/a'}"
                                       for m in METHODS) for d in DATASETS), '',
            '## Where the story holds', '',
-           '| T | method-dataset pairs at T | Bin fastest of all | Tree beats Tiptoe + Coeus | Tree beats PACMANN | cannot reach T |',
+           '| T | method-dataset pairs at T | Bin fastest of all | Tree beats Tiptoe + Coeus | Tree beats PACMANN | no config at T |',
            '|---|---|---|---|---|---|']
     full = []
     for T in ts:
@@ -84,8 +80,8 @@ def main():
             full.append(T)
     show = args.show if args.show is not None else full[-1:]
     for T in show:
-        p = P.get(T) or picks(R, T, args.rule)
-        out += ['', f'## WAN (s/query) at MRR@10 {">=" if args.rule == "atleast" else "="} {T:.2f}  '
+        p = P.get(T) or picks(R, T, args.tol)
+        out += ['', f'## WAN (s/query) at MRR@10 = {T:.2f} ± {args.tol:g}  '
                      '(MRR@10 of the pick in brackets; config below)', '',
                 '| Method | ' + ' | '.join(D[d] for d in DATASETS) + ' |', '|---' * (len(DATASETS) + 1) + '|']
         for m in METHODS:
@@ -111,7 +107,7 @@ def main():
     text = '\n'.join(out) + '\n'
     print(text)
     os.makedirs(g.FIGURE_DIR, exist_ok=True)
-    path = os.path.join(g.FIGURE_DIR, f'mrr_sweep_k{wr.K}' + ('_window' if args.rule == 'window' else '')
+    path = os.path.join(g.FIGURE_DIR, f'mrr_sweep_k{wr.K}' + ('' if args.tol == wr.TOL else f'_tol{args.tol:g}')
                         + ('_filter_on' if args.storage_filter == 'on' else '') + '.md')
     open(path, 'w').write(text)
     print(f'saved {path}')

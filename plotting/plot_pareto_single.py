@@ -44,10 +44,11 @@ DATASETS = g.DATASETS   # one figure per dataset per entry of PAIRS (DATASETS=ne
 DATASET = DATASETS[0] if DATASETS else 'msmarco'   # default for plot_pareto_single() called by hand
 PAIRS = [               # (x key, y key): one figure each, run keys from load_results.py
     ('wan_time', 'answer_relevancy'),   # the paper figure (only runs with RAGAS scores have it)
+    ('wan_time', 'faithfulness'),
     ('wan_time', 'mrr'),
     ('wan_time', 'recall'),
-    ('client_storage_mb', 'mrr'),
-    ('comm_kb', 'mrr'),
+    # ('client_storage_mb', 'mrr'),
+    # ('comm_kb', 'mrr'),
 ]
 X_KEY, Y_KEY = PAIRS[0]  # the pair used when one isn't passed
 K = g.K_MAIN
