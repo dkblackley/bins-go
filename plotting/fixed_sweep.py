@@ -269,6 +269,8 @@ def figure(nested_data, cfg, datasets, rows, name):
         vals = [v for c in range(n_cols) for v in ys.get((i, c), [])] if cfg.SHARE_Y_ROW else ys[i, j]
         y_log = pdc.apply_axis(ax, 'y', spec, pdc.fit_limits(spec, vals))
         snap_y_ticks(ax, cfg, spec, vals, y_log)
+        if hasattr(cfg, 'decorate_panel'):   # optional per-panel extras (plot_pareto_sweep: the dense line)
+            cfg.decorate_panel(ax, d, y_key)
         if cfg.X_LABEL and (i == bottom[j] or (cfg.X_LABEL_EVERY_ROW and i % n_keys == n_keys - 1)):
             ax.set_xlabel(cfg.X_LABEL, fontsize=cfg.X_LABEL_SIZE)
         if cfg.Y_LABEL_EVERY_COL or j == 0:

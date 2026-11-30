@@ -40,7 +40,6 @@ import globals as g
 import load_results
 import plot_dataset_costs as pdc
 import plot_utils as pu
-import rebuttal_final as rf
 import working_rebuttal as wr
 
 # ======================================================================
@@ -48,9 +47,10 @@ import working_rebuttal as wr
 # ======================================================================
 
 SCORE = os.environ.get('SCORE', 'recall')            # 'mrr' (fixed MRR@10 %) or 'recall' (fixed Recall@10 %)
-METRIC = os.environ.get('METRIC', 'client_storage_mb')     # the one cost reported AND minimised: 'wan_time', 'lan_time',
+METRIC = os.environ.get('METRIC', 'wan_time')     # the one cost reported AND minimised: 'wan_time', 'lan_time',
                                                   # 'comm_kb', 'client_storage_mb', ... (any run key, lower = better)
-FRACTIONS = [0.50, 0.70, 0.90, 0.95]              # of the reference's score
+# FRACTIONS = [0.20, 0.30, 0.80, 0.90] # Best for client storage without being too cherry-picked...
+FRACTIONS = [0.50, 0.75, 0.90, 0.95]
 REFERENCE = 'Dense'                               # baselines.json key: 'Dense' (exact dense), 'BM25', 'HybridRRF'
 DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
 METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']   # bar order, left to right
@@ -202,7 +202,7 @@ def fmt(key, v):
     if key in ('mrr', 'recall'):
         return f'{v:.4f}'
     if key in ('client_storage_mb', 'db_size_mb'):
-        return f'{v / rf.MB_PER_GB:.2f}'
+        return f'{v / wr.MB_PER_GB:.2f}'
     if key.startswith('comm'):
         return f'{v:,.1f}'
     if key.endswith('_time'):
@@ -465,7 +465,7 @@ def details(d, res, score, metric):
             else:
                 rows.append([tgt, name] + [fmt(k, p.get(k)) for k in STATS]
                             + [str(len(cands)), w, f"`{p['config']}`"])
-    out += rf.md(head, rows)
+    out += wr.md(head, rows)
     out += ['', f'* = lowest {metric_head(metric)} at that target. Folders:']
     for f, t, picks in res['rows']:
         for m in methods_shown():
@@ -499,7 +499,7 @@ def latex(d, res, score, metric):
 def make_plots(nested_data, score=None, metric=None, datasets=None):
     score, metric = score or SCORE, metric or METRIC
     assert score in SCORE_LABEL, f"score must be 'mrr' or 'recall', not {score!r}"
-    R = rf.runs_from(nested_data)   # own copy: Tiptoe token in WAN, Tiptoe/Coeus storage, k = K_MAIN, MIN_MRR
+    R = wr.runs_from(nested_data)   # own copy: Tiptoe token in WAN, Tiptoe/Coeus storage, k = K_MAIN, MIN_MRR
     datasets = list(datasets or DATASETS)
     results, text = {}, []
     for d in datasets:

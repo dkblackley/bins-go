@@ -37,8 +37,6 @@ import globals as g
 import load_results
 import plot_utils as pu
 import frozen_values as fv
-import rebuttal_hybrid as rh
-import rebuttal_numbers as rn
 
 log = logging.getLogger('working_rebuttal')
 
@@ -200,9 +198,9 @@ class Table:
 def load(modes, storage_exempt, tiptoe_token=None):
     """{'off': nested data with every run, 'on': the paper's client-storage filter (+ exempt datasets)}"""
     nd = load_results.load_results()   # filtered; what it dropped is in load_results.DROPPED
-    rh.add_baselines(nd)
+    pu.add_baselines(nd)
     if TIPTOE_TOKEN if tiptoe_token is None else tiptoe_token:
-        rh.add_tiptoe_token(nd)   # before the hybrids are built, so they sum the token too
+        pu.add_tiptoe_token(nd)   # before the hybrids are built, so they sum the token too
     for m in nd:   # Tiptoe / Coeus storage is NaN'd for the paper's plots; the tables show what they report
         for rs in list(nd[m].values()) + list(load_results.DROPPED.get(m, {}).values()):
             for r in rs:
@@ -231,7 +229,7 @@ def _merge_one_tiptoe(path):
         qids = [q for q in tres if q in cres]
         for order in ('T>C', 'C>T'):
             a, b = (tres, cres) if order == 'T>C' else (cres, tres)
-            out[(ci, order)] = rh.mrr_recall({q: rh.round_robin(a[q], b[q], K) for q in qids}, rel)
+            out[(ci, order)] = pu.mrr_recall({q: pu.round_robin(a[q], b[q], K) for q in qids}, rel)
     return out
 
 
@@ -240,19 +238,19 @@ def hybrids_parallel(ts, cs, d, workers=None):
     task; the Coeus lists and qrels are loaded once, before the fork, and shared). Same output."""
     workers = workers or HYBRID_WORKERS
     if workers <= 1:
-        return rh.hybrids({'tiptoe': {d: ts}, 'coeus': {d: cs}}, d, 'returned', K)
-    cl = [(c, rh.lists(c, 'returned')) for c in cs]
+        return pu.hybrids({'tiptoe': {d: ts}, 'coeus': {d: cs}}, d, 'returned', K)
+    cl = [(c, pu.lists(c, 'returned')) for c in cs]
     cl = [(c, x) for c, x in cl if x]
     keys = list(dict.fromkeys(x[0] for _, x in cl))           # distinct Coeus lists
-    _HYB.update(rel=rh.qrels(d), coeus=[next(x[1] for _, x in cl if x[0] == k) for k in keys])
+    _HYB.update(rel=pu.qrels(d), coeus=[next(x[1] for _, x in cl if x[0] == k) for k in keys])
     ci_of = {k: i for i, k in enumerate(keys)}
     tpaths = []
     for t in ts:
-        p = os.path.join(t['results_dir'], t['folder'], rh.LIST_FILE['returned'])
+        p = os.path.join(t['results_dir'], t['folder'], pu.LIST_FILE['returned'])
         if os.path.exists(p):
             tpaths.append((t, p))
         else:
-            rh.NEEDED[t['results_dir']].add(t['folder'])
+            pu.NEEDED[t['results_dir']].add(t['folder'])
     if not (tpaths and cl):
         return []
     with mp.get_context('fork').Pool(min(workers, len(tpaths))) as pool:
@@ -265,7 +263,7 @@ def hybrids_parallel(ts, cs, d, workers=None):
                 h = {'method': 'hybrid', 'dataset': d, 'k': K, 'mrr': mrr, 'recall': rec, 'order': order,
                      'config': f"{order} T:{t['config']} + C:{c['config']}", 'folder': f"{t['folder']} + {c['folder']}",
                      'source': 'simulated', 'tiptoe': t, 'coeus': c}
-                for key in rh.SUM_KEYS:
+                for key in pu.SUM_KEYS:
                     x, y = t.get(key), c.get(key)
                     h[key] = x + y if pu.is_number(x) and pu.is_number(y) else math.nan
                 out.append(h)
@@ -308,7 +306,7 @@ class Runs:
         t, c = self.get('tiptoe', d), self.get('coeus', d)
         if not (t and c):
             self.hyb_status[d] = f"no {'Tiptoe' if not t else 'Coeus'} runs"
-        elif not rh.qrels(d):
+        elif not pu.qrels(d):
             self.hyb_status[d] = 'no qrels found'
         else:
             out = [h for h in hybrids_parallel(t, c, d)
@@ -517,6 +515,42 @@ def table2(R, ctx):
     return t
 
 
+# ------------------------------------------------------------------------- shared with the plots (was rebuttal_final.py)
+
+MB_PER_GB = 1024           # ClientStorageMB is MiB, so 1024 gives GiB. The posted rebuttal's GB columns used 1000
+
+
+def md(headers, rows):
+    return ['| ' + ' | '.join(headers) + ' |', '|' + '---|' * len(headers)] + \
+           ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows]
+
+
+def runs_from(nested_data, tiptoe_token=None):
+    """Runs over a COPY of nested_data (so the Tiptoe token / storage tweaks don't leak into the other figures):
+    Tiptoe / Coeus from RESULTS_DIRS when missing, Tiptoe's per-query token added to its WAN / LAN (TIPTOE_TOKEN),
+    and Tiptoe / Coeus client storage back to what they report."""
+    nd = {m: {d: [dict(r) for r in rs] for d, rs in by_d.items()} for m, by_d in nested_data.items()}
+    pu.add_baselines(nd)
+    if TIPTOE_TOKEN if tiptoe_token is None else tiptoe_token:
+        pu.add_tiptoe_token(nd)
+    for by_d in nd.values():
+        for rs in by_d.values():
+            for r in rs:
+                if not pu.is_number(r.get('client_storage_mb')) and pu.is_number(r.get('client_storage_mb_reported')):
+                    r['client_storage_mb'] = r['client_storage_mb_reported']
+    return Runs(nd)
+
+
+_R = {}
+
+
+def get_runs(nested_data=None):
+    """the Runs every table and figure shares (built once per process)"""
+    if 'R' not in _R:
+        _R['R'] = runs_from(nested_data if nested_data is not None else load_results.load_results())
+    return _R['R']
+
+
 _NONPRIVATE = {}
 
 
@@ -532,7 +566,7 @@ def nonprivate(d):
             _NONPRIVATE['_path'] = None
     if d in _NONPRIVATE:
         return _NONPRIVATE[d]
-    js, _ = rn.baselines_json(d)   # older per-dataset layout: lower-case keys
+    js, _ = pu.baselines_json(d)   # older per-dataset layout: lower-case keys
     if not js:
         return None
     ren = {'bm25': 'BM25', 'dense': 'Dense', 'hybrid': 'Hybrid', 'hybrid_rrf': 'HybridRRF'}
@@ -653,7 +687,7 @@ def table5(R, ctx):
                                 'or SHOW_IDF_ROWS = False)' if src is idf else 'no run)'))
             else:
                 t.add(**run_row(r, '', q=q, order=order))
-    qs, p = rn.analyzed_queries()
+    qs, p = pu.analyzed_queries()
     if qs:
         n = [len(q['terms']) for q in qs]
         t.notes.append(f'Query length (Lucene analyser, stopwords removed; {len(n)} queries): mean {statistics.mean(n):.2f} '
@@ -672,14 +706,14 @@ def table6(R, ctx, buckets=(0.0, 0.25, 0.5, 0.75, 1.0001)):
         pk = table1_picks(R, ctx).get(('msmarco', 'tree'))
         tr, pr = (pk[1]['tree'][0], pk[1]['pacmann'][0]) if pk else (None, None)
     else:
-        tr, pr = rn.best(R.get('tree', 'msmarco')), rn.best(R.get('pacmann', 'msmarco'))
+        tr, pr = pu.best(R.get('tree', 'msmarco')), pu.best(R.get('pacmann', 'msmarco'))
     if not (tr and pr):
         MISSING.append('Table 6: pending (no Tree or PACMANN MS MARCO runs)')
         return t
     t.intro.append(f'Tree `{tr["config"]}` vs PACMANN `{pr["config"]}` ({WINLOSS_PICK}). Overlap = share of the query\'s '
                    'analysed terms in its best-matching relevant passage; buckets are quarters of [0, 1].')
-    tf, pf = rn.run_file(tr, 'results_reRank.json'), rn.run_file(pr, 'results_reRank.json')
-    qs, _ = rn.analyzed_queries()
+    tf, pf = pu.run_file(tr, 'results_reRank.json'), pu.run_file(pr, 'results_reRank.json')
+    qs, _ = pu.analyzed_queries()
     corpus = os.path.join(g.DATASETS_ROOT, 'msmarco', 'corpus.jsonl')
     miss = [n for n, ok in (('Tree results_reRank.json', tf), ('PACMANN results_reRank.json', pf),
                             ('analysed queries', qs), (corpus, os.path.exists(corpus))) if not ok]
@@ -688,12 +722,12 @@ def table6(R, ctx, buckets=(0.0, 0.25, 0.5, 0.75, 1.0001)):
         for i in range(len(buckets) - 1):
             t.add(bucket=f'{buckets[i]:.2f}–{min(buckets[i + 1], 1):.2f}')
         return t
-    rel = rn.qrels('msmarco')
-    tres, pres = rn.load_json(tf), rn.load_json(pf)
+    rel = pu.qrels('msmarco')
+    tres, pres = pu.load_json(tf), pu.load_json(pf)
     terms = {q['id']: set(q['terms']) for q in qs}
     qids = [q for q in terms if q in rel and q in tres and q in pres and terms[q]]
     need = set().union(*(rel[q] for q in qids))
-    analyze, note = rn.make_analyzer()
+    analyze, note = pu.make_analyzer()
     ptext = {}
     with open(corpus) as fh:
         for line in fh:
@@ -704,7 +738,7 @@ def table6(R, ctx, buckets=(0.0, 0.25, 0.5, 0.75, 1.0001)):
     for q in qids:
         ov = max((len(terms[q] & ptext.get(x, set())) / len(terms[q]) for x in rel[q]), default=0.0)
         bi = next(i for i in range(len(buckets) - 1) if ov < buckets[i + 1])
-        a, b = rn.rr_at_k(tres[q], rel[q]), rn.rr_at_k(pres[q], rel[q])
+        a, b = pu.rr_at_k(tres[q], rel[q]), pu.rr_at_k(pres[q], rel[q])
         res = 'tree' if a > b else 'pacmann' if b > a else 'tie'
         stats[bi][res] += 1
         stats['all'][res] += 1
@@ -764,7 +798,7 @@ def mean_ci(vals):
     vals = list(vals)
     if not vals:
         return 'n/a'
-    _, lo, hi = rn.bootstrap(vals, n=BOOTSTRAP_N, seed=BOOTSTRAP_SEED)
+    _, lo, hi = pu.bootstrap(vals, n=BOOTSTRAP_N, seed=BOOTSTRAP_SEED)
     return f'[{lo:.3f}, {hi:.3f}]'
 
 
@@ -829,7 +863,7 @@ def table7(R, ctx):
                                    f'queries ({L(m)} qids {ex(qa)}, … vs PACMANN {ex(qb)}, …), so this compares two means '
                                    f'over different query samples (independent bootstrap of each side), not a per-query difference.')
                     continue
-                mean, lo, hi = rn.bootstrap([qa[q] - qb[q] for q in common], n=BOOTSTRAP_N, seed=BOOTSTRAP_SEED)
+                mean, lo, hi = pu.bootstrap([qa[q] - qb[q] for q in common], n=BOOTSTRAP_N, seed=BOOTSTRAP_SEED)
                 t.add(**base, n=len(common),
                       a=statistics.mean(qa[q] for q in common), b=statistics.mean(qb[q] for q in common),
                       ci_a=mean_ci(qa[q] for q in common), ci_b=mean_ci(qb[q] for q in common),
@@ -859,7 +893,7 @@ def docfetch_meta(d):
     for root in DOCFETCH_DIRS:
         p = os.path.join(root, f'docfetch_{d}_k{K}_flate', 'metadata.json')
         if os.path.exists(p):
-            return rn.load_json(p), p
+            return pu.load_json(p), p
     return None, None
 
 
@@ -909,7 +943,7 @@ def missing_section():
     out = ['## MISSING / PENDING', '']
     out += [f'- {m}' for m in dict.fromkeys(MISSING)] or ['- nothing']
     needed = defaultdict(set)
-    for src in (rh.NEEDED, rn.NEEDED):
+    for src in (pu.NEEDED,):
         for rd, folders in src.items():
             needed[rd] |= folders
     if needed:

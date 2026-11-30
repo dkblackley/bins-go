@@ -308,3 +308,258 @@ def save_figure(fig, name):
     plt.close(fig)
     log.info("saved %s", path)
     return path
+
+
+# ======================================================================
+# REBUTTAL HELPERS: per-query lists, qrels, the Tiptoe+Coeus hybrid, baseline loading, bootstrap, storage matching.
+# Moved here verbatim from the deleted rebuttal_hybrid.py / rebuttal_numbers.py / fixed_storage.py, because
+# working_rebuttal.py (and through it plot_rebuttal_bars.py, plot_fixed_fraction.py, mrr_sweep.py) still use them.
+# ======================================================================
+
+import json
+import random
+import re
+import statistics
+from collections import defaultdict
+
+HYB = 'hybrid'
+g.METHOD_LABELS.setdefault(HYB, 'Tiptoe+Coeus (RR merge)')
+BASE = ['tiptoe', 'coeus']
+LIST_FILE = {'returned': 'results.json', 'reranked': 'results_reRank.json'}
+SUM_KEYS = ['wan_time', 'lan_time', 'comm_kb', 'client_storage_mb']
+NEEDED = defaultdict(set)   # results dir -> folders whose per-query files are missing locally
+
+_QRELS = {}
+
+
+def qrels(dataset):
+    """qid -> set of relevant doc ids (score > 0), the file baselines/common.py uses."""
+    if dataset not in _QRELS:
+        name = 'qrels.dev.tsv' if dataset == 'msmarco' else 'test.tsv'
+        # g.DATASETS_ROOT, then a datasets/ folder next to the results folders (hopper: /scratch/dblackle/datasets)
+        roots = [g.DATASETS_ROOT]
+        for rd in g.RESULTS_DIRS + g.SIMULATED_RESULTS_DIRS:
+            roots += [os.path.dirname(os.path.abspath(rd)), os.path.join(os.path.dirname(os.path.abspath(rd)), 'datasets')]
+        paths = list(dict.fromkeys(os.path.join(r, dataset, 'qrels', name) for r in roots))
+        paths.append(os.path.join(g.TREE_DATA_DIR, f'{dataset}_tree', 'qrels.trec'))
+        path = next((p for p in paths if os.path.exists(p)), None)
+        rel = defaultdict(set)
+        if path is None:
+            log.error("no qrels for %s (looked for %s)", dataset, ', '.join(paths))
+        else:
+            for line in open(path):
+                p = line.split()
+                if len(p) < 3:
+                    continue
+                qid, doc, score = (p[0], p[2], p[3]) if len(p) > 3 else (p[0], p[1], p[2])
+                if score.lstrip('-').isdigit() and int(score) > 0:
+                    rel[qid].add(doc)
+            log.info("qrels %s: %s (%d queries)", dataset, path, len(rel))
+        _QRELS[dataset] = (rel, path)
+    return _QRELS[dataset][0]
+
+
+def mrr_recall(results, rel):
+    """calc_mrr / calc_recall of baselines/common.py: mean over the queries that have qrels."""
+    mrr = rec = 0.0
+    n = 0
+    for qid, ranked in results.items():
+        r = rel.get(qid)
+        if not r:
+            continue
+        for i, d in enumerate(ranked):
+            if d in r:
+                mrr += 1.0 / (i + 1)
+                break
+        rec += len(set(ranked) & r) / len(r)
+        n += 1
+    return (mrr / n, rec / n) if n else (math.nan, math.nan)
+
+
+def rr_at_k(ranked, rel, k=g.K_MAIN):
+    for i, d in enumerate(list(dict.fromkeys(ranked))[:k]):
+        if d in rel:
+            return 1.0 / (i + 1)
+    return 0.0
+
+
+def round_robin(a, b, k):
+    out, seen = [], set()
+    for i in range(max(len(a), len(b))):
+        for lst in (a, b):
+            if i < len(lst) and lst[i] not in seen:
+                seen.add(lst[i])
+                out.append(lst[i])
+                if len(out) == k:
+                    return out
+    return out
+
+
+_LISTS = {}   # (results_dir, folder, file) -> (key of identical-list group, {qid: [doc, ...]}) or None
+
+
+def lists(run, which):
+    p = os.path.join(run['results_dir'], run['folder'], LIST_FILE[which])
+    if p not in _LISTS:
+        if not os.path.exists(p):
+            NEEDED[run['results_dir']].add(run['folder'])
+            _LISTS[p] = None
+        else:
+            res = json.load(open(p))
+            # configs that only change cost (e.g. Tiptoe's hint size) return the same lists: merge them once
+            _LISTS[p] = (hash(json.dumps(res, sort_keys=True)), res)
+    return _LISTS[p]
+
+
+def hybrids(by, dataset, which, k):
+    """every Tiptoe x Coeus pair (x 2 orders) on this dataset as a run dict, plus the qids used"""
+    rel = qrels(dataset)
+    ts = [(t, lists(t, which)) for t in by['tiptoe'][dataset]]
+    cs = [(c, lists(c, which)) for c in by['coeus'][dataset]]
+    ts, cs = [x for x in ts if x[1]], [x for x in cs if x[1]]
+    cache, out = {}, []
+    for t, (tk, tres) in ts:
+        for c, (ck, cres) in cs:
+            qids = [q for q in tres if q in cres]
+            for order in ('T>C', 'C>T'):
+                key = (tk, ck, order)
+                if key not in cache:
+                    a, b = (tres, cres) if order == 'T>C' else (cres, tres)
+                    cache[key] = mrr_recall({q: round_robin(a[q], b[q], k) for q in qids}, rel)
+                mrr, rec = cache[key]
+                h = {'method': HYB, 'dataset': dataset, 'k': k, 'mrr': mrr, 'recall': rec, 'order': order,
+                     'config': f"{order} T:{t['config']} + C:{c['config']}",
+                     'folder': f"{t['folder']} + {c['folder']}",
+                     'source': 'simulated',   # Tiptoe and Coeus are always simulated
+                     'tiptoe': t, 'coeus': c}
+                for key2 in SUM_KEYS:
+                    x, y = t.get(key2), c.get(key2)
+                    h[key2] = x + y if is_number(x) and is_number(y) else math.nan
+                out.append(h)
+    log.info("%s: %d hybrid candidates from %d Tiptoe x %d Coeus runs with per-query lists (%d distinct merges)",
+             dataset, len(out), len(ts), len(cs), len(cache))
+    return out
+
+
+def add_tiptoe_token(nd):
+    """WAN / LAN of the per-query token (TiptoeOfflineWANTime / TiptoeOfflineLANTime) added to Tiptoe's runs"""
+    n = 0
+    for rs in nd.get('tiptoe', {}).values():
+        for r in rs:
+            if r.get('preproc_included'):   # INCLUDE_PREPROC=1: load_results.include_preproc already added it
+                continue
+            try:
+                meta = json.load(open(os.path.join(r['results_dir'], r['folder'], 'metadata.json')))
+                nq = r['num_queries']
+                r['wan_time_online'], r['lan_time_online'] = r['wan_time'], r['lan_time']
+                r['wan_time'] += float(meta['TiptoeOfflineWANTime']) / nq
+                r['lan_time'] += float(meta['TiptoeOfflineLANTime']) / nq
+                n += 1
+            except (OSError, KeyError, ValueError) as err:
+                log.warning("%s: no token time (%s), Tiptoe WAN/LAN left online-only", r['folder'], err)
+    log.info("Tiptoe token WAN / LAN added to %d runs", n)
+
+
+def add_baselines(nd):
+    """Tiptoe / Coeus runs that load_results() didn't find (ONLY_SIMULATED reads results_simulated plus
+    g.EXTRA_RESULTS_DIRS only, and on hopper the latter don't exist) are read from g.RESULTS_DIRS, where the
+    baseline scripts write them. They are simulated runs (simulate_tiptoe.py, run_coeus.py) and marked so.
+    Nothing else is taken from there: PILLAR-Bin / Tree stay exactly what load_results() gave (simulated only
+    under ONLY_SIMULATED)."""
+    import load_results
+    dirs = [d for d in g.RESULTS_DIRS if os.path.isdir(d)]
+    missing = [m for m in BASE if not any(r['k'] == g.K_MAIN for rs in nd.get(m, {}).values() for r in rs)]
+    if not missing or not dirs:
+        return
+    log.info("no %s runs loaded; reading them from %s", '/'.join(missing), ', '.join(dirs))
+    extra = load_results.load_results(dirs, fallback_simulated=False, only_simulated=False, filter_client=False)
+    for m in missing:
+        nd[m] = extra.get(m, {})
+        for rs in nd[m].values():
+            for r in rs:
+                r['source'] = 'simulated'   # Tiptoe / Coeus runs are always simulated, wherever they are stored
+        log.info("%s: %s", m, ', '.join(f'{d} {len(rs)}' for d, rs in sorted(nd[m].items())) or 'none found')
+
+
+def best(rs, key='recall'):
+    rs = [r for r in rs if is_number(r.get(key))]
+    return max(rs, key=lambda r: (r[key], -r.get('wan_time', 0))) if rs else None
+
+
+def run_file(run, name):
+    p = os.path.join(run['results_dir'], run['folder'], name)
+    if os.path.exists(p):
+        return p
+    NEEDED[run['results_dir']].add(run['folder'])
+    return None
+
+
+def load_json(p):
+    with open(p) as fh:
+        return json.load(fh)
+
+
+def analyzed_queries(dataset='msmarco'):
+    """[{'id', 'text', 'terms'}] from the tree's analysed query file (Lucene analyser: stopwords out, stemmed)."""
+    for p in (os.path.join(g.TREE_DATA_DIR, f'{dataset}_tree', 'queries.qrels.analyzed.json'),
+              os.path.join(g.DATASETS_ROOT, dataset, 'queries.dev.small.analyzed.json')):
+        if os.path.exists(p) and os.path.getsize(p) > 10:
+            return load_json(p), p
+    return None, None
+
+
+def baselines_json(dataset):
+    """the per-dataset baselines.py output <dataset>_k<K>.json in g.BASELINES_DIRS, and its path"""
+    for d in g.BASELINES_DIRS:
+        p = os.path.join(d, f'{dataset}_k{g.K_MAIN}.json')
+        if os.path.exists(p):
+            return load_json(p), p
+    return None, None
+
+
+def bootstrap(diffs, n=10000, seed=0):
+    rnd = random.Random(seed)
+    m = len(diffs)
+    means = sorted(sum(diffs[rnd.randrange(m)] for _ in range(m)) / m for _ in range(n))
+    return statistics.mean(diffs), means[int(0.025 * n)], means[int(0.975 * n)]
+
+
+_STOP = set('a an and are as at be but by for if in into is it no not of on or such that the their then there these '
+            'they this to was will with'.split())   # Lucene's English stopword list
+
+
+def make_analyzer():
+    try:
+        from pyserini.analysis import Analyzer, get_lucene_analyzer
+        an = Analyzer(get_lucene_analyzer())
+        return an.analyze, 'Lucene (pyserini), same as the query terms'
+    except Exception:
+        try:
+            from nltk.stem import PorterStemmer
+            st = PorterStemmer().stem
+            note = 'fallback: lowercase + Lucene stopwords + NLTK Porter (close to, not exactly, Lucene\'s)'
+        except Exception:
+            st = lambda w: w
+            note = 'fallback: lowercase + Lucene stopwords, NO stemming (install pyserini or nltk for a closer match)'
+        return (lambda text: [st(w) for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _STOP]), note
+
+
+# fixed client storage (was fixed_storage.py): a run matches S GB when |storage - S| <= tol ('window') or
+# storage <= S ('budget'); STORAGE_PICKS = what "best" means among the matches
+def _wan_rkey(r):
+    import frozen_values as fv   # lazy: frozen_values imports this module
+    return fv.rkey(r['wan_time'])
+
+
+STORAGE_PICKS = {
+    'mrr': ('Best MRR@10', lambda r: (-r['mrr'], -r['recall'], r['wan_time'])),
+    # WAN compared rounded down to 2 dp, so runs at the same WAN (e.g. 0.05 s) go to the highest MRR@10
+    'wan': ('Lowest WAN', lambda r: (_wan_rkey(r), -r['mrr'], -r['recall'], r['wan_time'])),
+}
+
+
+def storage_matching(runs, s, tol, mode, mb_per_gb=1024):
+    gb = lambda r: r['client_storage_mb'] / mb_per_gb
+    if mode == 'budget':
+        return [r for r in runs if gb(r) <= s + 1e-9]
+    return [r for r in runs if abs(gb(r) - s) <= tol + 1e-9]

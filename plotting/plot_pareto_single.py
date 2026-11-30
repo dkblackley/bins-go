@@ -30,14 +30,48 @@ import re
 
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
+from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 
 import confidence as ci
 import globals as g
 import load_results
-import plot_pareto_vs_latency as pv   # the 2x2 comparison grids: their axes are reused here (AXES)
 import plot_utils as pu
 import select_configs as sc
+
+# Settings this file used to read from plot_pareto_vs_latency.py (deleted); same values it had there
+class pv:
+    X_KEY = 'wan_time'      # x axis of the datasets without an X_AXES entry
+    LOG_X = True
+    SHOW_TIPTOE = False     # False leaves Tiptoe out entirely: no points, not in the global frontier, not in the legend
+    SHOW_COEUS = False      # same for Coeus
+    Y_LIMS = {              # per-(dataset, metric) ranges, so each plot fills its axes
+        ('msmarco', 'mrr'): (0.125, 0.35),
+        ('scifact', 'mrr'): (0.55, 0.7),
+        ('msmarco', 'recall'): (0.15, 0.6),
+        ('scifact', 'recall'): (0.74, 0.86),
+        ('msmarco', 'answer_relevancy'): (0.55, 0.85),
+        ('scifact', 'answer_relevancy'): (0.525, 0.75),
+        ('msmarco', 'faithfulness'): (0.775, 0.925),
+        ('scifact', 'faithfulness'): (0.55, 0.76),
+    }
+    Y_TICK_STEP = 0.1       # one gridline and one label every 0.1
+    Y_TICK_STEPS = {        # per-(dataset, metric) steps, overriding Y_TICK_STEP
+        ('msmarco', 'mrr'): 0.075,
+        ('scifact', 'mrr'): 0.05,
+        ('scifact', 'recall'): 0.04,
+        ('msmarco', 'recall'): 0.15,
+        ('msmarco', 'faithfulness'): 0.05,
+        ('msmarco', 'answer_relevancy'): 0.1,
+        ('scifact', 'answer_relevancy'): 0.075,
+        ('scifact', 'faithfulness'): 0.07,
+    }
+    CI_METRICS = ('faithfulness', 'answer_relevancy')   # the y keys that get a confidence bar
+    X_AXES = {              # (dataset, x key) -> (lo, hi, step): a plain (not log) x axis
+        ('msmarco', 'wan_time'): (0.0, 2.0, 0.5),
+        ('scifact', 'wan_time'): (0.0, 0.6, 0.2),
+    }
+
 
 # ==========================================
 # WHAT IS PLOTTED
@@ -60,7 +94,7 @@ BEST_N = 5              # configs per method, picked by select_configs.py exactl
                         # plot_metric_vs_latency.py picks them (None = every config in the sweep)
 BINS_FILTER = {}        # e.g. {'vec': 1} to only use single-DB bins runs
 SHOW_TIPTOE = pv.SHOW_TIPTOE   # False leaves Tiptoe out entirely: no points, not in the global frontier,
-SHOW_COEUS = pv.SHOW_COEUS     # not in the legend (same for Coeus). Follows plot_pareto_vs_latency.py
+SHOW_COEUS = pv.SHOW_COEUS     # not in the legend (same for Coeus). Follows the pv block above
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
                                            # metrics at a time doesn't overwrite the last figure
@@ -133,6 +167,15 @@ POINTS_AGAINST = 'global'   # which frontier 'frontier'/'fade' judge a run again
                         #             skips because another method dominates them
 DOMINATED_ALPHA = 0.45  # 'fade' only
 DOMINATED_SIZE = 0.75    # 'fade' only: marker size of those points, as a fraction of MARKER_SIZE
+DOMINATED_OPAQUE = True # 'fade' only: True paints the faded points and their bars in the method's
+                        # colour already mixed with white at DOMINATED_ALPHA, drawn opaque, so a bar is
+                        # exactly the colour of its marker (with real alpha the bar shows through the
+                        # marker as a darker line). The catch: they then hide what is behind them
+                        # (gridlines, the frontier line) instead of letting it show through
+DOMINATED_BELOW = True  # 'fade' only: the faded points and their bars go under the frontier line
+                        # (zorder DOMINATED_Z, the line is at 1, the gridlines at 0.5), so the line
+                        # is never hidden by a point that isn't on it
+DOMINATED_Z = 0.6       # bars at this zorder, faded markers just above (nudged by Y_ON_TOP, kept under 1)
 
 GLOBAL_FRONTIER = True  # the frontier over ALL methods pooled together, i.e. the best anyone
                         # achieves at each trade-off. Every point on it is already drawn in its
@@ -166,8 +209,10 @@ CI = True               # error bars: the confidence interval of each point's me
                         # rag_ragas_*.csv for RAGAS. A point without them is drawn without a bar
 CI_METRICS = pv.CI_METRICS   # the keys that get a bar, on whichever axis they are plotted (the cost
                         # axes are measured, not sampled). Add 'mrr' / 'recall' for bars on those too
-CI_POINTS = 'solid'     # which markers get a bar: 'solid' (the frontier ones when POINTS is 'fade'),
-                        # or 'all' (the faded ones too)
+CI_POINTS = 'all'       # which markers get a bar: 'solid' (the frontier ones when POINTS is 'fade'),
+                        # or 'all' (the faded ones too, in their marker's faded colour, no outline)
+DOMINATED_CI_SCALE = 1.0   # bar width and cap size of the faded points' bars, as a fraction of
+                        # CI_WIDTH / CI_CAPSIZE (raise it for wider bars)
 CI_WIDTH = 1.2          # bar line width, in points
 CI_CAPSIZE = 3          # cap width, in points (0 = no caps)
 CI_ALPHA = 0.9          # bars of points off the global frontier; the outlined ones are opaque,
@@ -443,9 +488,14 @@ def marker_for(method):
     return g.METHOD_MARKERS[method] if PER_METHOD_MARKERS else MARKER
 
 
-def marker_style(method, size=MARKER_SIZE):
-    """Marker keywords for a point in one method's colour, with a white ring."""
-    color = g.METHOD_COLORS[method]
+def faded_color(method):
+    """The method's colour as a faded point shows it: mixed with white at DOMINATED_ALPHA."""
+    return tuple(DOMINATED_ALPHA * c + (1 - DOMINATED_ALPHA) for c in to_rgb(g.METHOD_COLORS[method]))
+
+
+def marker_style(method, size=MARKER_SIZE, color=None):
+    """Marker keywords for a point in one method's colour (or `color`), with a white ring."""
+    color = color or g.METHOD_COLORS[method]
     return dict(marker=marker_for(method), markersize=size, markerfacecolor=color,
                 markeredgecolor='white' if MARKER_EDGE else color,
                 markeredgewidth=MARKER_EDGE, zorder=2)
@@ -501,10 +551,10 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         return ax.plot([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
                        **kwargs)
 
-    def draw_ci(runs, color, alpha=CI_ALPHA):
+    def draw_ci(runs, color, alpha=CI_ALPHA, scale=1.0, outline=CI_OUTLINE, zorder=1.5):
         ci.errorbars(ax, runs, x_key, y_key, ci_keys, color, xscale, yscale,
-                     width=CI_WIDTH, capsize=CI_CAPSIZE, alpha=alpha,
-                     outline=CI_OUTLINE, outline_color=CI_OUTLINE_COLOR)
+                     width=CI_WIDTH * scale, capsize=CI_CAPSIZE * scale, alpha=alpha,
+                     outline=outline, outline_color=CI_OUTLINE_COLOR, zorder=zorder)
 
     y_lo = min((r[y_key] for r in pooled), default=0.0)
     y_span = max((r[y_key] for r in pooled), default=0.0) - y_lo
@@ -513,15 +563,17 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         """Y_ON_TOP's zorder nudge for one run: 0 at the panel's lowest y, Y_ON_TOP_NUDGE at its highest."""
         return Y_ON_TOP_NUDGE * (run[y_key] - y_lo) / y_span if Y_ON_TOP and y_span else 0.0
 
-    def draw_markers(runs, method, size=MARKER_SIZE, **kwargs):
+    def draw_markers(runs, method, size=MARKER_SIZE, color=None, base_z=None, nudge_scale=1.0, **kwargs):
         """The runs' markers: one line, or with Y_ON_TOP one marker each, nudged up in
         zorder by its y, so where two overlap the higher one is on top."""
-        style = marker_style(method, size)
+        style = marker_style(method, size, color)
+        if base_z is not None:
+            style['zorder'] = base_z
         if not Y_ON_TOP:
             draw(runs, linestyle='none', **style, **kwargs)
             return
         for run in runs:
-            draw([run], linestyle='none', **{**style, 'zorder': style['zorder'] + nudge(run)}, **kwargs)
+            draw([run], linestyle='none', **{**style, 'zorder': style['zorder'] + nudge_scale * nudge(run)}, **kwargs)
 
     def draw_outlined(run, method):
         """
@@ -558,8 +610,15 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         color = g.METHOD_COLORS[method]
         if faded[method]:
             if CI_POINTS == 'all':
-                draw_ci(faded[method], color, alpha=CI_ALPHA * DOMINATED_ALPHA)
-            draw_markers(faded[method], method, MARKER_SIZE * DOMINATED_SIZE, alpha=DOMINATED_ALPHA)
+                draw_ci(faded[method], faded_color(method) if DOMINATED_OPAQUE else color,
+                        alpha=1.0 if DOMINATED_OPAQUE else DOMINATED_ALPHA,
+                        scale=DOMINATED_CI_SCALE, outline=0,
+                        zorder=DOMINATED_Z if DOMINATED_BELOW else 1.5)
+            draw_markers(faded[method], method, MARKER_SIZE * DOMINATED_SIZE,
+                         **(dict(base_z=DOMINATED_Z + 0.05,   # from just over the bars to under 0.95
+                                 nudge_scale=(0.9 - DOMINATED_Z) / max(Y_ON_TOP_NUDGE, 1e-9))
+                            if DOMINATED_BELOW else {}),
+                         **(dict(color=faded_color(method)) if DOMINATED_OPAQUE else dict(alpha=DOMINATED_ALPHA)))
         outlined = [r for r in runs if id(r) in global_front]
         plain = [r for r in runs if id(r) not in global_front]
         draw_ci(plain, color)
