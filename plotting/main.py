@@ -25,39 +25,43 @@ import plot_dataset_costs
 import plot_fixed_mrr
 import plot_fixed_storage
 import plot_fixed_recall
-import plot_metric_vs_latency
 import plot_bins_client_storage
 import plot_bins_client_storage_split
 import plot_pareto_grid
-import plot_pareto_single
+import plot_pareto_sweep
+import plot_pareto_vs_latency
 import plot_tree_stages
-import plot_query_terms
 
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
 
-    # every run (the fixed-MRR plots/tables want as many MRR@10 values as possible, e.g. the tree's SWEEP=lowmrr
-    # extras), and the current grid only (plotting/current_grid.txt) for everything else; ONLY_CURRENT_GRID=0 makes
-    # the two the same
+
+    # =============================== MAIN PAPER FIGURES =========================================
+
     all_data = load_results.load_results(g.RESULTS_DIR, only_grid=False)
     nested_data = load_results.current_grid_only(all_data) if g.ONLY_CURRENT_GRID else all_data
 
     best_configs.best_configs(nested_data)            # terminal: the 5 picks per method/dataset and their stats
                                                       # (also figures/best_configs.csv)
 
-    # plot_metric_vs_latency.make_plots(nested_data)    # quality vs latency, per dataset
-    # plot_best_histograms.make_plots(nested_data)     # best of the selected configs, per metric
     # plot_pareto_frontier.plot_pareto_frontier(nested_data)
-    # plot_pareto_vs_latency.make_plots(nested_data)    # same, Pareto frontier, per dataset
     # plot_pareto_single.make_plots(nested_data)        # one figure per dataset per plot_pareto_single.PAIRS
+    plot_pareto_vs_latency.make_plots(nested_data)    # top-5 per method, 2x2 quality vs latency, per dataset
+
+    # plot_pareto_sweep.make_plots(all_data, score='mrr')
+    # plot_pareto_sweep.make_plots(all_data, score='recall')
+
+
+    # ====================== BINS ABLATION ===========================================
     # plot_bins_ablation_grid.make_plots(nested_data)  # bins: WAN, LAN, compute, comm vs bs and vs dpb
     # plot_bins_ablation_split.make_plots(nested_data)  # bins: storage, preproc, quality, a dataset each
     # plot_bins_vec_db.make_plots(nested_data)         # bins: the embedding DB, quality and cost
     # plot_bins_ablation_stacked.plot_bins_ablation_stacked(nested_data)
+
+    # ================================ FULL PARETO GRIDS
     # plot_pareto_grid.make_plots(nested_data)
     # plot_pareto_grid.make_comparison_plot(nested_data)   # client storage vs MRR/Recall, a column per dataset
-    # plot_dataset_costs.make_plots(nested_data)   # per dataset: MRR/Recall vs WAN, LAN, client storage -> figures/dataset_costs_<dataset>.pdf
 
     # the one-PDF-per-metric versions the two grids above replace
     # plot_db_size.make_plots(nested_data)             # bins DB size vs PACMANN baseline
@@ -78,7 +82,7 @@ if __name__ == '__main__':
     # rebuttal_numbers._add_stage3_batch(nested_data)
     # rebuttal_numbers.rebuttal_numbers(nested_data)
 
-    # ---------------------------------------------------------------- final rebuttal / camera-ready results
+    # ============================================ APPENDIX RESULTS ==================================
     # Default filters (globals.py): simulated runs only; runs whose client storage is >= the embedding DB are never
     # loaded, except on SciFact. Every call below prints the exact numbers it draws (paste them to the LLM).
     # Every table, clean numbers first, then a dashed line, then the details -> figures/rebuttal_final.md
@@ -99,9 +103,12 @@ if __name__ == '__main__':
     # plot_pareto_grid.make_comparison_plot(nested_data, x_key='comm_kb')
     # WAN at a sweep of fixed MRR@10 values (lowest WAN within +/- 0.01), two datasets per figure
     # -> figures/fixed_mrr_sweep_<d1>_<d2>.pdf
-    plot_fixed_mrr.make_plots(all_data)
+    # plot_fixed_mrr.make_plots(all_data)
     # WAN and MRR@10 at a sweep of fixed client storage (Bin vs PACMANN, MS MARCO + v2 25M/50M) -> figures/fixed_storage_sweep_wan_time.pdf + _mrr.pdf
     # plot_fixed_storage.make_plots(nested_data)
     # plot_fixed_recall.make_plots(all_data)
+    # WAN across the whole MRR@10 / Recall@10 range up to exact dense, the mean of every config within T +/- WINDOW
+    # -> figures/pareto_sweep_mrr.pdf, pareto_sweep_recall.pdf (SHOW_TIPTOE / SHOW_COEUS, WINDOW, AGG in the file)
+
 
     print(f"Done, figures in {g.FIGURE_DIR}")
