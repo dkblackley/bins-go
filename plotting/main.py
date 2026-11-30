@@ -12,7 +12,6 @@ to skip a figure; each plot file also runs on its own (python plot_db_size.py).
 import best_configs
 import globals as g
 import load_results
-import plot_best_histograms
 import plot_bins_ablation
 import plot_bins_ablation_grid
 import plot_bins_ablation_split
@@ -22,26 +21,17 @@ import plot_bins_stages
 import plot_bins_vec_db
 import fixed_recall
 import fixed_score
-import rebuttal_numbers
-import rebuttal_tables
 import plot_dataset_costs
 import plot_fixed_mrr
 import plot_fixed_storage
 import plot_fixed_recall
-import plot_db_size
 import plot_metric_vs_latency
 import plot_bins_client_storage
 import plot_bins_client_storage_split
 import plot_pareto_grid
 import plot_pareto_single
-import plot_quality_vs_cost
 import plot_tree_stages
-import plot_pareto_frontier
-import plot_pareto_vs_latency
-import plot_best_mrr
 import plot_query_terms
-import plot_rebuttal_bars
-import rebuttal_final
 
 if __name__ == '__main__':
     g.setup_logging()
