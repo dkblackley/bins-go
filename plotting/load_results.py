@@ -24,8 +24,9 @@ their runs' folder is 'h3_lf0.88/<name>'.
 REAL RUNS PER DATASET
 ---------------------
 On the datasets in g.REAL_DATASETS (default scifact msmarco nq fever) the bins / pacmann / tree runs are read from
-g.REAL_RESULTS_DIRS only (run['source'] = 'real'); a config that has only a simulated run is left out and counted in
-the log. Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
+g.REAL_RESULTS_DIRS (run['source'] = 'real'); a config that has only a simulated run uses that one with
+g.REAL_FALLBACK (default), or is left out (REAL_FALLBACK=0), counted in the log either way. RAGAS scores, which exist
+on the simulated runs only, are copied onto the real runs of the same configs (g.RAGAS_FROM_SIMULATED). Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
 an older version of the method) are never taken as real runs. Tiptoe / Coeus found in a REAL_RESULTS_DIRS folder (on
 hopper they live there) are still marked source = 'simulated': they never are real runs. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
 exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
@@ -193,6 +194,10 @@ BINS_NAME = re.compile(r'^bins_(?:vec(?P<vec>\d)|(?P<text>text))_(?P<dataset>[a-
                        r'(?:_vb(?P<vb>\d+)_vr(?P<vr>\d+)_ib(?P<ib>\d+)(?:_mt(?P<mt>\d+))?)?$')
 PACMANN_NAME = re.compile(r'^pacmann_(?P<dataset>[a-z0-9-]+)_k(?P<k>10)_steps(?P<steps>\d+)_neighb(?P<neighb>\d+)$')
 TREE_NAME = re.compile(r'^tree_(?:(?P<grid>grid)_)?(?P<dataset>[a-z0-9-]+)_b(?P<b>\d+)_r(?P<r>\d+)_s(?P<s>\d+)_L(?P<L>\d+)(?:_q(?P<q>\d+))?(?:_c(?P<c>\d+))?_k(?P<k>10)$')
+# tree ablation (tree_ablation_grid.sh treeabl_out_dir; the same rule is in slurm_common.sh queued_dirs and
+# check_runs.sh). Not in PARSERS: the main loader skips these folders, load_tree_ablation() reads them.
+TREEABL_NAME = re.compile(r'^treeabl_(?P<variant>[a-z0-9-]+)_(?P<dataset>[a-z0-9-]+)_b(?P<b>\d+)_r(?P<r>\d+)_s(?P<s>\d+)'
+                          r'_L(?P<L>\d+)_q(?P<q>\d+)_c(?P<c>\d+)_k(?P<k>10)$')
 
 CUCKOO_SUBDIR = re.compile(r'^h\d+_lf[0-9.]+$')   # tree results with non-default Cuckoo settings
 
@@ -410,7 +415,8 @@ def parse_tree(folder, meta):
     <key>_s1 / _s2 / _s3 for the stacked latency plot. A missing stage counts
     as 0 (stage 3 is still buggy) and is logged once per run.
     """
-    name = TREE_NAME.match(folder)
+    abl = TREEABL_NAME.match(folder)   # tree ablation run (method 'treeabl', run['variant'])
+    name = abl or TREE_NAME.match(folder)
     if not name:
         if not "k100" in folder:
             log.warning("%s: doesn't match tree_<dataset>_b<B>_r<R>_s<S>_L<L>[_q<Q>][_c<C>]_k<K>, skipping", folder)
@@ -427,6 +433,14 @@ def parse_tree(folder, meta):
     config = f'b{b}_r{r}_s{s}_L{L}' + (f'_q{q}' if q is not None else '') + (f'_c{c}' if c is not None else '')
     run.update(method='tree', dataset=name['dataset'], k=int(name['k']),
                b=b, r=r, s=s, L=L, q=q, k_candidates=c, config=config)
+    # recall of the candidate pool before the final ranking, and its mean size (NaN for runs before 2026-12-01)
+    run.update(candidate_recall=read_float(meta, 'CandidateRecall'),
+               candidate_pool_size=read_float(meta, 'CandidatePoolSize'))
+    if abl:
+        run.update(method='treeabl', variant=abl['variant'], tree_mode=meta.get('TreeMode', 'tree'),
+                   final_ranker=meta.get('FinalRanker', 'cosine'),
+                   centroid_storage_mb=read_float(meta, 'CentroidStorageMB'),
+                   config=f"{abl['variant']}_{config}")
 
     parts, missing = {}, []
     for stage in TREE_STAGES:
@@ -437,9 +451,10 @@ def parse_tree(folder, meta):
     if not parts:
         log.error("%s: no Stage* keys at all, skipping", folder)
         return None
-    if missing:
+    if missing and not (abl and meta.get('TreeMode') == 'centroid' and missing == [1, 2]):   # centroid: no Round 1/2
         log.warning("%s: stage(s) %s missing, counted as 0 in the totals",
                     folder, ', '.join(map(str, missing)))
+    if missing:
         zero = {key: 0.0 for key in next(iter(parts.values()))}
         parts.update({f's{stage}': dict(zero) for stage in missing})
 
@@ -556,6 +571,8 @@ def _load_folder(folder, candidates):
     """
     name = os.path.basename(folder)
     method = name.split('_', 1)[0]
+    if method == 'treeabl':   # tree ablation runs stay out of the main data: load_tree_ablation() reads them
+        return 'not_dir', None, None
     if method not in PARSERS:
         return ('unknown_method' if any(os.path.isdir(os.path.join(d, folder)) for d, _ in candidates)
                 else 'not_dir'), None, None
@@ -605,6 +622,44 @@ def _list_folders(results_dir):
         else:
             out.append(name)
     return out
+
+
+def load_tree_ablation(results_dirs=None, datasets=None):
+    """
+    The tree ablation's runs (treeabl_* folders, tree_ablation_grid.sh), parsed by parse_tree: a list of run dicts
+    with method 'treeabl', 'variant', 'candidate_recall', 'candidate_pool_size', the tree's per-query wan_time etc.
+    results_dirs default to g.SIMULATED_RESULTS_DIRS (the ablation is simulated); the first dir with a folder's
+    metadata.json wins. datasets: keep only these.
+    """
+    runs, seen = [], set()
+    for results_dir in (results_dirs or g.SIMULATED_RESULTS_DIRS):
+        if not os.path.isdir(results_dir):
+            log.warning("tree ablation: %s is not a folder, skipped", results_dir)
+            continue
+        for folder in _list_folders(results_dir):
+            name = os.path.basename(folder)
+            m = TREEABL_NAME.match(name)
+            if not m or folder in seen or (datasets and m['dataset'] not in datasets):
+                continue
+            meta_path = os.path.join(results_dir, folder, 'metadata.json')
+            if not os.path.exists(meta_path):
+                continue
+            try:
+                with open(meta_path) as f:
+                    meta = json.load(f)
+            except json.JSONDecodeError as err:
+                log.error("%s: corrupted metadata.json (%s)", meta_path, err)
+                continue
+            run = parse_tree(name, meta)
+            if run is None:
+                continue
+            for key, value in run.items():   # simulated timings are -1: NaN
+                if isinstance(value, float) and value < 0:
+                    run[key] = math.nan
+            run.update(folder=folder, results_dir=results_dir, source='simulated')
+            seen.add(folder)
+            runs.append(run)
+    return runs
 
 
 _GRID_CACHE = {}
@@ -726,7 +781,7 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
                  'skipped ' + ', '.join(f'{n} {m} folders not in it' for m, n in sorted(off_grid.items()))
                  if off_grid else 'every bins / pacmann / tree folder is in it')
     if real_policy:   # REAL_DATASETS: real runs only there, simulated runs only elsewhere (grid methods)
-        no_real = Counter()
+        no_real, fallback = Counter(), Counter()
         for folder in list(candidates):
             name = os.path.basename(folder)
             method = name.split('_', 1)[0]
@@ -739,6 +794,10 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
                 no_real['tree (old name format, not used)'] += 1   # pre-November tree method
                 del candidates[folder]
                 continue
+            if not keep and want == 'real' and g.REAL_FALLBACK:
+                keep = [c for c in candidates[folder] if c[1] == 'simulated']   # no real run yet: the simulated one
+                if keep and os.path.exists(os.path.join(keep[0][0], folder, 'metadata.json')):
+                    fallback[f"{method}/{_folder_dataset(name)}"] += 1
             if not keep:
                 if want == 'real' and os.path.exists(os.path.join(candidates[folder][0][0], folder, 'metadata.json')):
                     no_real[f"{name.split('_', 1)[0]}/{_folder_dataset(name)}"] += 1
@@ -747,8 +806,10 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
                 candidates[folder] = keep
         log.info("REAL_DATASETS (%s): bins / pacmann / tree from %s there%s", ' '.join(g.REAL_DATASETS),
                  ', '.join(d for d, s in sources if s == 'real'),
-                 '; left out (simulated run only): ' + ', '.join(f'{n} {k}' for k, n in sorted(no_real.items()))
-                 if no_real else '')
+                 ('; left out (simulated run only): ' + ', '.join(f'{n} {k}' for k, n in sorted(no_real.items()))
+                  if no_real else '')
+                 + ('; simulated run used, no real run yet (REAL_FALLBACK): '
+                    + ', '.join(f'{n} {k}' for k, n in sorted(fallback.items())) if fallback else ''))
         LEFT_OUT_NO_REAL.clear()
         LEFT_OUT_NO_REAL.update(no_real)
     jobs = sorted(candidates.items())
@@ -778,6 +839,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
                 continue
             nested_data.setdefault(method, {}).setdefault(run['dataset'], []).append(run)
 
+    if real_policy and g.RAGAS_FROM_SIMULATED:
+        ragas_from_simulated(nested_data, simulated_dirs)
     if no_metadata:
         log.warning("%d folders have no metadata.json yet, e.g. %s",
                     len(no_metadata), ', '.join(no_metadata[:4]))
@@ -794,6 +857,39 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
 
 
 LEFT_OUT_NO_REAL = Counter()   # method/dataset -> configs left out by REAL_DATASETS (simulated run only)
+
+
+def ragas_from_simulated(nested_data, simulated_dirs):
+    """g.RAGAS_FROM_SIMULATED: a real run with no RAGAS scores takes them from the simulated run of the same folder
+    (they were only computed on the simulated runs). Sets run['rag_from'] = 'simulated' and run['rag_dir']."""
+    filled = Counter()
+    for method, per_dataset in nested_data.items():
+        for runs in per_dataset.values():
+            for r in runs:
+                if r.get('source') != 'real' or not all(math.isnan(r.get(k, math.nan)) for k in ('faithfulness', 'answer_relevancy')):
+                    continue
+                for d in simulated_dirs:
+                    p = os.path.join(d, r['folder'], 'metadata.json')
+                    if not os.path.exists(p):
+                        continue
+                    try:
+                        meta = json.load(open(p))
+                    except ValueError:
+                        break
+                    faith = read_ragas(meta, 'Faithfulness', 'faithfulness')
+                    rel = read_ragas(meta, 'AnswerRelevancy', 'answer_relevancy')
+                    if math.isnan(faith) and math.isnan(rel):
+                        break
+                    r.update(faithfulness=faith, answer_relevancy=rel, rag_from='simulated',
+                             rag_dir=os.path.join(d, r['folder']),
+                             rag_num_queries=read_float(meta, 'rag_num_queries') if 'rag_num_queries' in meta
+                             else read_float(meta, 'rag_num_queries_q1000'),
+                             rag_sample=not ragas_full(meta) and 'answer_relevancy_q1000' in meta)
+                    filled[f"{method}/{r['dataset']}"] += 1
+                    break
+    if filled:
+        log.info("RAGAS scores taken from the simulated runs of the same configs (RAGAS_FROM_SIMULATED): %s",
+                 ', '.join(f'{n} {k}' for k, n in sorted(filled.items())))
 
 PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes); Coeus has no offline
                                                  # phase, Tiptoe's per-query token is handled in include_preproc too

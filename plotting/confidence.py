@@ -98,12 +98,15 @@ def load_lists(path):
 
 
 def ragas_csv(run):
-    folder, k = run_dir(run), run.get('k', g.K_MAIN)
-    for pattern in (f'rag_ragas_{run["method"]}_k{k}.csv', f'rag_ragas_*_k{k}.csv',
-                    f'ragas_output_{run["method"]}_k{k}.csv', 'ragas_output*.csv'):
-        found = sorted(glob.glob(os.path.join(folder, pattern)))
-        if found:
-            return found[0]
+    """the run's RAGAS CSV: in run['rag_dir'] first (a real run whose scores come from its simulated run,
+    load_results.ragas_from_simulated), then in its own folder"""
+    k = run.get('k', g.K_MAIN)
+    for folder in ([run['rag_dir']] if run.get('rag_dir') else []) + [run_dir(run)]:
+        for pattern in (f'rag_ragas_{run["method"]}_k{k}.csv', f'rag_ragas_*_k{k}.csv',
+                        f'ragas_output_{run["method"]}_k{k}.csv', 'ragas_output*.csv'):
+            found = sorted(glob.glob(os.path.join(folder, pattern)))
+            if found:
+                return found[0]
     return None
 
 

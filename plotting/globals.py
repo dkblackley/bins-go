@@ -76,6 +76,18 @@ _REAL_DEFAULT = '/scratch/dblackle/results'
 if not os.path.isdir(_REAL_DEFAULT):
     _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results'))
 REAL_RESULTS_DIRS = [d for d in os.environ.get('REAL_RESULTS_DIR', _REAL_DEFAULT).split(os.pathsep) if d]
+# RAGAS scores (faithfulness / answer relevancy) were only ever computed on the simulated runs (rag-eval writes them into
+# results_simulated/<folder>/metadata.json). With this on, a real run without them takes them from the simulated run of
+# the same config (run['rag_from'] = 'simulated', run['rag_dir'] = that folder, where confidence.py finds the
+# rag_ragas_*.csv). Exact for PILLAR-Bin / Tree: their real and simulated runs retrieve the same documents (identical
+# MRR / Recall). PACMANN rebuilds its graph per run, so for it the scores belong to the simulated run's retrieval
+# (MRR within 0.005 on MS MARCO / NQ, 0.03 on SciFact / FEVER for the evaluated configs). RAGAS_FROM_SIMULATED=0: off.
+RAGAS_FROM_SIMULATED = os.environ.get('RAGAS_FROM_SIMULATED', '1') != '0'
+# REAL_FALLBACK (on): on a REAL_DATASETS dataset, a config with no real run yet (e.g. the real tree runs still to finish
+# on msmarco / fever / nq) uses its simulated run (source 'simulated'), so the grids stay complete; counted in the log.
+# Bin / Tree simulated runs give the same quality, bytes and online WAN as real ones, only no timings.
+# REAL_FALLBACK=0: strict, such configs are left out (load_results.LEFT_OUT_NO_REAL lists them).
+REAL_FALLBACK = os.environ.get('REAL_FALLBACK', '1') != '0'
 # ONLY_CURRENT_GRID (on by default): bins / pacmann / tree runs are only loaded when their folder is in CURRENT_GRID_FILE,
 # the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh writes it). Runs from older grids and
 # extras added only to fill fixed-MRR values (tree_sweep_grid.sh SWEEP=lowmrr) stay out of the regular plots. The
