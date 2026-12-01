@@ -47,9 +47,10 @@ if __name__ == '__main__':
     # This is the one for the main results.
 
     # ============================================== MAIN PAPER ==============================================
-    # plot_pareto_vs_latency.make_plots(nested_data)
+    plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
+    plot_pareto_vs_latency.make_plots(nested_data)
     # plot_pareto_sweep.make_plots(all_data, score='mrr')
-    plot_fixed_storage.make_plots(nested_data)
+    # plot_fixed_storage.make_plots(nested_data)
 
     # ================================================ APPENDIX ==============================================
     # plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset

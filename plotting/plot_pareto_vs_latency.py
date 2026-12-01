@@ -204,7 +204,7 @@ ROW_GAP = 0.0    # space between the top and bottom panels, as a fraction of the
 
 X_TICK_SUBS = (1.0, 2.0, 5.0)   # label these points in each decade: ..., 0.02, 0.05, 0.1, 0.2, ...
 
-TICK_SIZE = 10   # tick labels in this figure only (g.TICK_SIZE is 12 everywhere else)
+TICK_SIZE = 8   # tick labels in this figure only (g.TICK_SIZE is 12 everywhere else)
 
 Y_LABEL_Y = (0.42, 0.2)   # height of each metric name up its own panel, one per row (top, bottom),
                            # 0 = bottom of the panel, 1 = top (raise a number to move that row's labels up)
@@ -226,8 +226,8 @@ LEGEND_ROWS = None
 # from g.METHOD_LEGEND_LABELS) or 'global'. Methods with no point in the figure (e.g.
 # a baseline only run on one dataset) are left out, as is 'global' while it is off
 LEGEND_ROW_MAX = 3
-LEGEND_MARKER_SIZE = 6          # markers in the legend, where they need less room
-LEGEND_STYLE = dict(handlelength=0.6, fontsize=13)   # on top of g.LEGEND_STYLE /
+LEGEND_MARKER_SIZE = 5          # markers in the legend, where they need less room
+LEGEND_STYLE = dict(handlelength=0.5, fontsize=10)   # on top of g.LEGEND_STYLE /
                                                      # g.METHOD_LEGEND_STYLE
 
 # ==========================================
@@ -239,25 +239,27 @@ ROW_MODE = True         # True: ONE figure, figures/pareto_comparison_rows.pdf, 
                         # y label, see ROW_Y_LABELS), one ROW_TITLE, one latency label, one legend. Each
                         # row keeps its own x ticks, as the datasets have different latency axes.
                         # False: the 2x2 figure per dataset above
-ROW_Y_KEYS = ['mrr', 'recall', 'faithfulness', 'answer_relevancy']   # the columns, left to right
+ROW_Y_KEYS = ['mrr', 'recall', 'answer_relevancy', 'faithfulness']   # the columns, left to right
 ROW_Y_LABELS = 'per_axis'          # where the metric names go, rotated on the y side:
                                  #   'shared'    one big label per column, centred on the whole column
                                  #               (spanning every row)
                                  #   'per_axis'  a smaller label on every panel's own y axis
-ROW_Y_LABEL_SIZE = {'shared': 16, 'per_axis': 12}   # their font size, per ROW_Y_LABELS
+ROW_Y_LABEL_SIZE = {'shared': 14, 'per_axis': 10}   # their font size, per ROW_Y_LABELS
 ROW_PER_AXIS_LABEL_Y = 0.42      # 'per_axis' only: height of each label up its panel (0 = bottom, 1 = top),
                                  # a little under the middle so the arrow above it stays inside the panel
+ROW_PER_AXIS_LABEL_YS = {'faithfulness': 0.35}   # per-metric overrides of ROW_PER_AXIS_LABEL_Y: 'Faithfulness'
+                                 # is the longest name, so it sits higher to keep clear of the bottom
 ROW_TITLE = 'PPRAG Comparison'   # None for no title
-ROW_TITLE_PAD = 0.1              # space between the bottom of ROW_TITLE and the top of the plots, in inches
+ROW_TITLE_PAD = 0.12              # space between the bottom of ROW_TITLE and the top of the plots, in inches
                                  # (the figure grows by it, so the panels keep their size)
-ROW_TITLE_SIZE = 20
-ROW_PANEL_SIZE = (1.6, 1.0)     # (width, height) of one panel's cell, in inches, tick labels and y label
+ROW_TITLE_SIZE = 16
+ROW_PANEL_SIZE = (1.4, 0.75)     # (width, height) of one panel's cell, in inches, tick labels and y label
                                  # included; the title, latency label and legend are added on top of that
 ROW_PANEL_GAP = 0.02             # space between columns, as a fraction of the figure width
 ROW_ROW_GAP = 0.12               # space between rows, as a fraction of the figure height
-ROW_TICK_SIZE = 11               # tick labels in row mode
+ROW_TICK_SIZE = 10               # tick labels in row mode
 ROW_DATASET_STRIP = 0.2          # width of the strip down the left that holds the dataset names, in inches
-ROW_DATASET_SIZE = 14            # the dataset names
+ROW_DATASET_SIZE = 12            # the dataset names
 ROW_DATASET_WEIGHT = 'bold'      # 'normal' for regular Times New Roman
 ROW_LEGEND_ROWS = None           # legend lines in row mode, LEGEND_ROWS-style; None takes g.METHOD_LEGEND_ROWS
                                  # ('Bin  Tree', then 'PACMANN  Coeus  Tiptoe') and adds the frontier to
@@ -830,7 +832,8 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
                 continue
             drawn |= draw_panel(ax, panel_runs(y_key), dataset, y_key, x_key, tick_size=ROW_TICK_SIZE)
             if ROW_Y_LABELS == 'per_axis':
-                g.add_arrow(ax.set_ylabel(g.label(y_key, K), fontsize=label_size, y=ROW_PER_AXIS_LABEL_Y),
+                g.add_arrow(ax.set_ylabel(g.label(y_key, K), fontsize=label_size,
+                                          y=ROW_PER_AXIS_LABEL_YS.get(y_key, ROW_PER_AXIS_LABEL_Y)),
                             y_key, 'y')
         if ROW_Y_LABELS == 'shared':   # one per column, centred on its panels in center_supylabels
             shared.append(col.supylabel(g.label(y_key, K), fontsize=label_size))
@@ -930,7 +933,7 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
     g.add_arrow(fig.supxlabel(text, fontsize=X_LABEL_SIZE), x_key, 'x')   # one label centred under both columns
 
     if TITLE:
-        fig.suptitle(TITLE.format(dataset=g.DATASET_LABELS.get(dataset, dataset)), fontsize=20)
+        fig.suptitle(TITLE.format(dataset=g.DATASET_LABELS.get(dataset, dataset)), fontsize=16)
 
     combined_legend(fig, drawn)   # the methods drawn and the global frontier
 

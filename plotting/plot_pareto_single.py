@@ -1,24 +1,27 @@
 """
-plot_pareto_frontier.py cut down to the one panel it is made of:
+One panel of plot_pareto_vs_latency.py as a figure of its own, with its own
+title, axis labels and legend, for use by itself:
 
-    figures/pareto_msmarco_faithfulness_vs_answer_relevancy.pdf   (FIG_NAME)
+    figures/pareto_<dataset>_<y>_vs_<x>.pdf   (FIG_NAME)
 
-One dataset (DATASET), one pair of metrics (X_KEY / Y_KEY), and everything the
-grid hides inside a PANELS entry or behind a per-dataset override spelled out
-as a global of its own: X_LIM / Y_LIM, X_STEP / Y_STEP, X_LOG / Y_LOG, and so
-on, two globals per axis. Nothing else changes: the same runs, the same picks
-(BEST_N, select_configs.py), the same frontier, the same legend.
+The data and the axes come from plot_pareto_vs_latency.py (imported as pv), so
+this figure always matches the same panel of the comparison figure: the same
+picks (pv.BEST_N, ranked by pv.SELECT_COST, pv.METHOD_FILTERS), the same RAGAS
+stand-ins (pv.RAGAS_STAND_INS), the same methods (pv.SHOW_TIPTOE /
+pv.SHOW_COEUS), the same log WAN-latency axis (pv.X_LOG_AXES / pv.X_AXES /
+pv.LOG_X) and its label (pv.SUP_X_LABELS + pv.X_LOG_SUFFIX), and the same y
+ranges and tick steps (pv.Y_LIMS / pv.Y_TICK_STEPS / pv.Y_GROW, through
+pv.y_range). Change those there. What is set here is the look of a figure
+this size: markers, error bars, fonts, the legend layout.
 
 Each method brings its BEST_N configs and every one of them gets a marker in
-its method's colour (g.METHOD_COLORS), so the whole spread is on the axes
-rather than one hand-picked run. A point is on a frontier when nothing else in
-the same pool is at least as good on BOTH axes and strictly better on one,
-'better' following g.METRICS (highest MRR, lowest latency, ...), so the axes
-need no direction of their own. The only line drawn by default is the
-GLOBAL_FRONTIER over all methods pooled: the outer envelope of the panel, made
-of whichever method wins in each region. Turn METHOD_LINES on to also join each
-method's own frontier, or set POINTS to 'frontier' to drop the configs that
-frontier rejects. Every point drawn is logged with its folder, so
+its method's colour (g.METHOD_COLORS). A point is on a frontier when nothing
+else in the same pool is at least as good on BOTH axes and strictly better on
+one, 'better' following g.METRICS (highest MRR, lowest latency, ...). The only
+line drawn by default is the GLOBAL_FRONTIER over all methods pooled. Turn
+METHOD_LINES on to also join each method's own frontier, or set POINTS to
+'frontier' to drop the configs that frontier rejects. Every point drawn is
+logged with its folder, so
 
     python load_results.py <folder>
 
@@ -36,49 +39,16 @@ from matplotlib.lines import Line2D
 import confidence as ci
 import globals as g
 import load_results
+import plot_pareto_vs_latency as pv   # the comparison figure: runs, picks, axes (see the docstring)
 import plot_utils as pu
-import select_configs as sc
-
-# Settings this file used to read from plot_pareto_vs_latency.py (deleted); same values it had there
-class pv:
-    X_KEY = 'wan_time'      # x axis of the datasets without an X_AXES entry
-    LOG_X = True
-    SHOW_TIPTOE = False     # False leaves Tiptoe out entirely: no points, not in the global frontier, not in the legend
-    SHOW_COEUS = False      # same for Coeus
-    Y_LIMS = {              # per-(dataset, metric) ranges, so each plot fills its axes
-        ('msmarco', 'mrr'): (0.125, 0.35),
-        ('scifact', 'mrr'): (0.55, 0.7),
-        ('msmarco', 'recall'): (0.15, 0.6),
-        ('scifact', 'recall'): (0.74, 0.86),
-        ('msmarco', 'answer_relevancy'): (0.55, 0.85),
-        ('scifact', 'answer_relevancy'): (0.525, 0.75),
-        ('msmarco', 'faithfulness'): (0.775, 0.925),
-        ('scifact', 'faithfulness'): (0.55, 0.76),
-    }
-    Y_TICK_STEP = 0.1       # one gridline and one label every 0.1
-    Y_TICK_STEPS = {        # per-(dataset, metric) steps, overriding Y_TICK_STEP
-        ('msmarco', 'mrr'): 0.075,
-        ('scifact', 'mrr'): 0.05,
-        ('scifact', 'recall'): 0.04,
-        ('msmarco', 'recall'): 0.15,
-        ('msmarco', 'faithfulness'): 0.05,
-        ('msmarco', 'answer_relevancy'): 0.1,
-        ('scifact', 'answer_relevancy'): 0.075,
-        ('scifact', 'faithfulness'): 0.07,
-    }
-    CI_METRICS = ('faithfulness', 'answer_relevancy')   # the y keys that get a confidence bar
-    X_AXES = {              # (dataset, x key) -> (lo, hi, step): a plain (not log) x axis
-        ('msmarco', 'wan_time'): (0.0, 2.0, 0.5),
-        ('scifact', 'wan_time'): (0.0, 0.6, 0.2),
-    }
 
 
 # ==========================================
 # WHAT IS PLOTTED
 # ==========================================
 
-DATASETS = g.DATASETS   # one figure per dataset per entry of PAIRS (DATASETS=new python main.py, see globals)
-DATASET = DATASETS[0] if DATASETS else 'msmarco'   # default for plot_pareto_single() called by hand
+DATASETS = pv.DATASETS or g.DATASETS   # one figure per dataset per entry of PAIRS, as the comparison
+DATASET = DATASETS[0] if DATASETS else 'msmarco'
 PAIRS = [               # (x key, y key): one figure each, run keys from load_results.py
     ('wan_time', 'answer_relevancy'),   # the paper figure (only runs with RAGAS scores have it)
     ('wan_time', 'faithfulness'),
@@ -88,13 +58,8 @@ PAIRS = [               # (x key, y key): one figure each, run keys from load_re
     # ('comm_kb', 'mrr'),
 ]
 X_KEY, Y_KEY = PAIRS[0]  # the pair used when one isn't passed
-K = g.K_MAIN
-
-BEST_N = 5              # configs per method, picked by select_configs.py exactly as
-                        # plot_metric_vs_latency.py picks them (None = every config in the sweep)
-BINS_FILTER = {}        # e.g. {'vec': 1} to only use single-DB bins runs
-SHOW_TIPTOE = pv.SHOW_TIPTOE   # False leaves Tiptoe out entirely: no points, not in the global frontier,
-SHOW_COEUS = pv.SHOW_COEUS     # not in the legend (same for Coeus). Follows the pv block above
+K = pv.K
+# Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS, pv.SHOW_TIPTOE, pv.SHOW_COEUS, pv.RAGAS_STAND_INS
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
                                            # metrics at a time doesn't overwrite the last figure
@@ -103,20 +68,20 @@ FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset 
 # PER-KEY / PER-DATASET AXES
 # ==========================================
 # AXES[key] sets up a run key wherever it is plotted (x or y), AXES[(dataset, key)] for one dataset only,
-# winning over the plain key. Options: lim, step, fmt, log, units, base, label (as the X_* / Y_* globals
-# below, which are the fallbacks). A key / dataset not listed fits the data, so new datasets need nothing here.
-# The per-dataset ranges and steps are taken from plot_pareto_vs_latency.py (X_AXES, Y_LIMS, Y_TICK_STEPS),
-# so a panel here matches the same panel of the 2x2 grid: change them there.
+# winning over the plain key. Options: lim, step, ticks, fmt, log, units, base, label (as the X_* / Y_*
+# globals below, which are the fallbacks; ticks is an exact list of tick positions). The x axes are taken
+# from plot_pareto_vs_latency.py (X_LOG_AXES, X_AXES, LOG_X), so change them there. A score on the y axis
+# with no lim from here or Y_LIM gets pv.y_range's (Y_LIMS / Y_TICK_STEPS, or round ticks around the data).
 AXES = {
     'client_storage_mb': dict(log=True, units='bytes', base='MB', label='Client Storage'),
     'comm_kb':           dict(log=True, units='bytes', base='KB', label='Data Sent'),
     'db_size_mb':        dict(log=True, units='bytes', base='MB'),
     'lan_time':          dict(log=True, units='seconds', base='s'),
-    pv.X_KEY:            dict(log=pv.LOG_X),   # datasets without an X_AXES entry, as the grid draws them
+    pv.X_KEY:            dict(log=pv.LOG_X),   # datasets in neither table below, as the comparison draws them
     **{(d, x): dict(lim=(lo, hi), step=step, fmt='%.1f', log=False)
        for (d, x), (lo, hi, step) in pv.X_AXES.items()},
-    **{(d, y): dict(lim=lim, step=pv.Y_TICK_STEPS.get((d, y), pv.Y_TICK_STEP))
-       for (d, y), lim in pv.Y_LIMS.items()},
+    **{(d, x): dict(lim=(lo, hi), ticks=tuple(ticks), log=True)
+       for (d, x), (lo, hi, ticks) in pv.X_LOG_AXES.items()},
 }
 
 # ==========================================
@@ -144,8 +109,8 @@ Y_UNITS = None          # (e.g. KB -> MB -> GB) and put it in the axis label
 X_BASE = None           # the unit the run key is stored in, e.g. 'KB' for comm_kb, 's' for wan_time
 Y_BASE = None
 
-X_LABEL = None          # axis label instead of g.label(key)
-Y_LABEL = None
+X_LABEL = None          # axis label instead of pv's (SUP_X_LABELS, 'WAN Latency (s)', + ' (log)')
+Y_LABEL = None          # axis label instead of g.label(key)
 
 # ready-made pairs, swap any of the above for these:
 #   X_KEY='wan_time',  X_UNITS='seconds', X_BASE='s', X_LOG=True,  Y_KEY='mrr'
@@ -234,7 +199,7 @@ SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the 
 FIG_SIZE = (1.6 * g.FIG_SIZE[0], 1.3 * g.FIG_SIZE[1])   # (width, height) in inches, the size one
                                                       # panel of the grid ends up at
 
-TITLE = '{dataset}'     # '{dataset}' becomes g.DATASET_LABELS[DATASET]. None for no title, e.g.
+TITLE = '{dataset} Pareto Frontier'   # '{dataset}' becomes g.DATASET_LABELS[DATASET]. None for no title, e.g.
                         # when the LaTeX caption already says which dataset it is
 TITLE_SIZE = 20
 TITLE_PAD = 12          # gap between the title and the top of the plot, in points (matplotlib's
@@ -257,7 +222,7 @@ LEGEND_MARKER_SIZE = 6          # markers in the legend, where they need less ro
 LEGEND_STYLE = dict(handlelength=0.6)   # on top of g.LEGEND_STYLE / g.METHOD_LEGEND_STYLE:
                                         # room for a marker plus a dash of line
 
-TICK_DP = 2             # decimal places on an axis left at AUTO
+TICK_DP = pv.Y_TICK_DP   # decimal places on an axis left at AUTO, as the comparison
 N_TICKS = 4             # roughly how many ticks an auto-placed (step None) axis gets
 LOG_TICK_SUBS = (1.0, 2.0, 5.0)   # label these points in each decade: ..., 2, 5, 10, 20, ...
 PAD = 0.05              # margin around an auto-fitted axis, as a fraction of its range
@@ -346,19 +311,15 @@ def step_style(x_key):
     return 'steps-post' if better_sign(x_key) < 0 else 'steps-pre'
 
 
-def method_runs(nested_data, dataset=DATASET):
-    """{method: runs} for the one dataset, cut down to the BEST_N picks per method."""
-    hidden = {m for m, show in (('tiptoe', SHOW_TIPTOE), ('coeus', SHOW_COEUS)) if not show}
-    per_method = {}
-    for method in g.METHOD_ORDER:
-        if method in hidden:
-            continue
-        fixed = BINS_FILTER if method == 'bins' else {}
-        runs = pu.get_runs(nested_data, method, dataset, k=K, **fixed)
-        if BEST_N:
-            runs = sc.select_configs(runs, n=BEST_N, name=f'{method}/{dataset}')
-        per_method[method] = runs
-    return per_method
+def method_runs(nested_data, dataset, x_key, y_key):
+    """
+    ({method: runs} for this panel, number of RAGAS stand-ins used), exactly as the
+    comparison's panel for the same metric gets them (pv.dataset_panels): the BEST_N
+    picks, with RAGAS_STAND_INS swapped in when either axis is a RAGAS score.
+    """
+    panel_runs, stand_ins = pv.dataset_panels(nested_data, dataset)
+    ragas = y_key if y_key in pv.RAGAS_KEYS else x_key
+    return panel_runs(ragas), stand_ins if ragas in pv.RAGAS_KEYS else 0
 
 
 # ==========================================
@@ -374,7 +335,7 @@ def trim_tick(value, _pos=None):
     return '0' if text in ('', '-', '-0') else text
 
 
-def axis_spec(key, lim, step, fmt, log, units, base, label):
+def axis_spec(key, lim, step, fmt, log, units, base, label, ticks=None):
     """
     One axis' globals as the dict the drawing code reads, with an AUTO format
     resolved: trimmed decimals on a plain axis (right for MRR / Recall / RAGAS
@@ -384,20 +345,25 @@ def axis_spec(key, lim, step, fmt, log, units, base, label):
     if fmt == AUTO:
         fmt = None if (log or units) else trim_tick
     return dict(key=key, lim=lim, step=step, fmt=fmt, log=log,
-                units=units, base=base, label=label)
+                units=units, base=base, label=label, ticks=ticks)
 
 
 def _spec(key, dataset, fallback):
     """One axis: the X_* / Y_* fallbacks, then AXES[key], then AXES[(dataset, key)]."""
-    opts = dict(zip(('lim', 'step', 'fmt', 'log', 'units', 'base', 'label'), fallback))
+    opts = dict(zip(('lim', 'step', 'fmt', 'log', 'units', 'base', 'label'), fallback), ticks=None)
     opts.update(AXES.get(key, {}))
     opts.update(AXES.get((dataset, key), {}))
     return axis_spec(key, opts['lim'], opts['step'], opts['fmt'], opts['log'],
-                     opts['units'], opts['base'], opts['label'])
+                     opts['units'], opts['base'], opts['label'], opts['ticks'])
 
 
 def x_spec(key=None, dataset=DATASET):
-    return _spec(key or X_KEY, dataset, (X_LIM, X_STEP, X_FMT, X_LOG, X_UNITS, X_BASE, X_LABEL))
+    """The x axis; its label defaults to the comparison's latency label ('WAN Latency (s)')."""
+    key = key or X_KEY
+    spec = _spec(key, dataset, (X_LIM, X_STEP, X_FMT, X_LOG, X_UNITS, X_BASE, X_LABEL))
+    if not spec['label']:
+        spec['label'] = pv.SUP_X_LABELS.get(key, pv.x_label(key))
+    return spec
 
 
 def y_spec(key=None, dataset=DATASET):
@@ -457,7 +423,9 @@ def setup_axis(ax, which, spec, values):
             pad = (hi - lo) * PAD or (abs(hi) or 1) * PAD
             set_lim(lo - pad, hi + pad)
 
-    if spec['step'] and spec['lim'] and not spec['log']:
+    if spec['ticks']:
+        axis.set_major_locator(ticker.FixedLocator(spec['ticks']))
+    elif spec['step'] and spec['lim'] and not spec['log']:
         # ticks counted from the bottom of the range (lo, lo + step, ...), not from 0 as MultipleLocator
         # would, as plot_pareto_vs_latency.py does; rounded so float noise neither drops the top tick
         # nor shows in the label
@@ -546,6 +514,13 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
 
     xscale, xlabel = scale_for(xspec, all_runs(x_key))
     yscale, ylabel = scale_for(yspec, all_runs(y_key))
+    if xspec['log'] and not X_LABEL:
+        xlabel += pv.X_LOG_SUFFIX   # 'WAN Latency (s) (log)', as under the comparison
+    if not (yspec['lim'] or yspec['log'] or yspec['units']):
+        # a score: the comparison's range and ticks for this panel (Y_LIMS / Y_TICK_STEPS / Y_GROW)
+        lo, hi, step = pv.y_range(dataset, y_key, [r[y_key] for r in pooled],
+                                  pv.Y_TICK_STEPS.get((dataset, y_key), pv.Y_TICK_STEP))
+        yspec = {**yspec, 'lim': (lo, hi), 'step': step}
 
     def draw(runs, **kwargs):
         return ax.plot([r[x_key] * xscale for r in runs], [r[y_key] * yscale for r in runs],
@@ -632,6 +607,12 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
         for run in outlined:
             draw_outlined(run, method)
 
+    for which, spec, key, scale in (('x', xspec, x_key, xscale), ('y', yspec, y_key, yscale)):
+        outside = [r[key] * scale for r in every
+                   if spec['lim'] and not spec['lim'][0] <= r[key] * scale <= spec['lim'][1]]
+        if outside:
+            pu.warn_once("pareto_single: %s/%s has %d point(s) outside the %s axis (%g, %g), e.g. %g",
+                         dataset, key, len(outside), which, *spec['lim'], outside[0])
     setup_axis(ax, 'x', xspec, [r[x_key] * xscale for r in every] + ci.extent(every, x_key, xscale))
     setup_axis(ax, 'y', yspec, [r[y_key] * yscale for r in every] + ci.extent(every, y_key, yscale))
     ax.tick_params(labelsize=TICK_SIZE)
@@ -695,7 +676,10 @@ def combined_legend(fig, drawn=None):
 
 def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
     x_key, y_key = x_key or X_KEY, y_key or Y_KEY
-    per_method = method_runs(nested_data, dataset)
+    per_method, stand_ins = method_runs(nested_data, dataset, x_key, y_key)
+    if stand_ins:
+        pu.log.warning("pareto_single: %s %s vs %s uses %d RAGAS stand-in(s) (pv.RAGAS_STAND_INS, temporary)",
+                       dataset, y_key, x_key, stand_ins)
     if not any(pu.is_number(r.get(x_key)) and pu.is_number(r.get(y_key))
                for runs in per_method.values() for r in runs):
         pu.log.warning("pareto_single: no %s run has both %s and %s, no figure", dataset, x_key, y_key)
@@ -704,7 +688,8 @@ def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
 
     drawn = draw_panel(ax, per_method, dataset, x_key, y_key)
     if TITLE:
-        ax.set_title(f"{g.DATASET_LABELS.get(dataset, dataset)} Pareto Frontier", fontsize=TITLE_SIZE, pad=TITLE_PAD)
+        ax.set_title(TITLE.format(dataset=g.DATASET_LABELS.get(dataset, dataset)),
+                     fontsize=TITLE_SIZE, pad=TITLE_PAD)
     if LEGEND:
         combined_legend(fig, drawn)   # the methods drawn and the global frontier (LEGEND_ROWS)
 
