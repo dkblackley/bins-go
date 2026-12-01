@@ -21,6 +21,13 @@ quality, bytes, LAN/WAN and client storage are the same as a real run's. Sub-fol
 named like h3_lf0.88/ (msmarco-v2's tree runs with other Cuckoo settings) are read too;
 their runs' folder is 'h3_lf0.88/<name>'.
 
+REAL RUNS PER DATASET
+---------------------
+On the datasets in g.REAL_DATASETS (default scifact msmarco nq fever) the bins / pacmann / tree runs are read from
+g.REAL_RESULTS_DIRS only (run['source'] = 'real'); a config that has only a simulated run is left out and counted in
+the log. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
+exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
+
 CURRENT GRID FILTER
 -------------------
 With g.ONLY_CURRENT_GRID (the default; ONLY_CURRENT_GRID=0, or pass only_grid=False), bins / pacmann / tree folders
@@ -575,6 +582,15 @@ def _load_folder(folder, candidates):
     return 'ok', run.get('method', method), run
 
 
+def _folder_dataset(name):
+    """dataset of a bins / pacmann / tree folder name, or None"""
+    for pattern in (BINS_NAME, PACMANN_NAME, TREE_NAME):
+        m = pattern.match(name)
+        if m:
+            return m['dataset']
+    return None
+
+
 def _list_folders(results_dir):
     """Run folders in results_dir, relative to it: the top level plus h<H>_lf<LF>/ sub-folders' contents."""
     out = []
@@ -670,6 +686,15 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         sources = [(d, 'real') for d in results_dirs] + extra_sources
         if fallback_simulated:
             sources += [(d, 'simulated') for d in simulated_dirs if d not in results_dirs]
+    real_policy = bool(g.REAL_DATASETS)
+    if real_policy:
+        real_dirs = [d for d in g.REAL_RESULTS_DIRS if os.path.isdir(d)]
+        if not real_dirs:
+            log.warning("REAL_DATASETS=%s but no REAL_RESULTS_DIRS folder exists (%s): simulated runs used there too",
+                        ' '.join(g.REAL_DATASETS), ', '.join(g.REAL_RESULTS_DIRS))
+            real_policy = False
+        else:
+            sources = [(d, 'real') for d in real_dirs if (d, 'real') not in sources] + sources
     log.info("reading results from %s", ', '.join(f'{d} ({src})' for d, src in sources))
     nested_data = {method: {} for method in g.METHOD_ORDER}
 
@@ -695,6 +720,26 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         log.info("current-grid filter (%s, %d configs): %s", g.CURRENT_GRID_FILE, len(grid),
                  'skipped ' + ', '.join(f'{n} {m} folders not in it' for m, n in sorted(off_grid.items()))
                  if off_grid else 'every bins / pacmann / tree folder is in it')
+    if real_policy:   # REAL_DATASETS: real runs only there, simulated runs only elsewhere (grid methods)
+        no_real = Counter()
+        for folder in list(candidates):
+            name = os.path.basename(folder)
+            if name.split('_', 1)[0] not in g.GRID_METHODS:
+                continue
+            want = 'real' if _folder_dataset(name) in g.REAL_DATASETS else 'simulated'
+            keep = [c for c in candidates[folder] if c[1] == want]
+            if not keep:
+                if want == 'real' and os.path.exists(os.path.join(candidates[folder][0][0], folder, 'metadata.json')):
+                    no_real[f"{name.split('_', 1)[0]}/{_folder_dataset(name)}"] += 1
+                del candidates[folder]
+            else:
+                candidates[folder] = keep
+        log.info("REAL_DATASETS (%s): bins / pacmann / tree from %s there%s", ' '.join(g.REAL_DATASETS),
+                 ', '.join(d for d, s in sources if s == 'real'),
+                 '; left out (simulated run only): ' + ', '.join(f'{n} {k}' for k, n in sorted(no_real.items()))
+                 if no_real else '')
+        LEFT_OUT_NO_REAL.clear()
+        LEFT_OUT_NO_REAL.update(no_real)
     jobs = sorted(candidates.items())
     no_metadata, bad_json, skipped = [], [], []
 
@@ -736,6 +781,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     print_summary(nested_data)
     return nested_data
 
+
+LEFT_OUT_NO_REAL = Counter()   # method/dataset -> configs left out by REAL_DATASETS (simulated run only)
 
 PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes); Coeus has no offline
                                                  # phase, Tiptoe's per-query token is handled in include_preproc too

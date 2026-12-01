@@ -62,6 +62,19 @@ FALLBACK_TO_SIMULATED = os.environ.get('FALLBACK_TO_SIMULATED', '1') != '0'
 # when a simulated one is missing. EXTRA_RESULTS_DIRS (Tiptoe/Coeus, always simulated) are still read. Overrides
 # FALLBACK_TO_SIMULATED. Every run gets source='simulated'. ONLY_SIMULATED=0 brings the real runs back.
 ONLY_SIMULATED = os.environ.get('ONLY_SIMULATED', '1') != '0'
+# REAL_DATASETS: on these datasets the bins / pacmann / tree runs come from the REAL runs (REAL_RESULTS_DIRS) and from
+# nothing else -- a config with no real run is left out, even if it has a simulated one -- while every other dataset
+# keeps its simulated runs (msmarco-v2 and its 25M / 50M subsets have no real runs). Real runs carry server timings
+# (TotalAnswerTime, PreprocessingTime); Bin / Tree give the same MRR, bytes and WAN as their simulated runs, PACMANN
+# rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus are not affected (always simulated).
+# REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs' metadata.json are synced into
+# ../datasets/results_real (only metadata.json is needed):
+#   rsync -am --include='*/' --include='metadata.json' --exclude='*' hopper:/scratch/dblackle/results/ <that folder>/
+REAL_DATASETS = os.environ.get('REAL_DATASETS', 'scifact msmarco nq fever').split()
+_REAL_DEFAULT = '/scratch/dblackle/results'
+if not os.path.isdir(_REAL_DEFAULT):
+    _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results_real'))
+REAL_RESULTS_DIRS = [d for d in os.environ.get('REAL_RESULTS_DIR', _REAL_DEFAULT).split(os.pathsep) if d]
 # ONLY_CURRENT_GRID (on by default): bins / pacmann / tree runs are only loaded when their folder is in CURRENT_GRID_FILE,
 # the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh writes it). Runs from older grids and
 # extras added only to fill fixed-MRR values (tree_sweep_grid.sh SWEEP=lowmrr) stay out of the regular plots. The

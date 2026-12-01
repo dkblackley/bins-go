@@ -86,7 +86,7 @@ T1_PICK = 'client_mb'   # 'client_mb': the smallest client at T (the table's poi
 T1_PREFER_REAL = True   # among the configs at T, only those with a real run (server timings) when there are any
 # where real (non-simulated) runs may hold server timings for the same folder name: the server ms/query and
 # preprocessing-time columns come from there, marked with a dagger
-REAL_DIRS = list(dict.fromkeys(g.RESULTS_DIRS + [os.path.join(g.DATASETS_ROOT, 'results')]))
+REAL_DIRS = list(dict.fromkeys(g.REAL_RESULTS_DIRS + g.RESULTS_DIRS))
 # ... and first of all from this snapshot of every real run on hopper (TotalAnswerTime / PreprocessingTime per folder),
 # so nothing has to be synced for them. Refresh (read-only on hopper, ~3,200 runs):
 #   ssh hopper 'cd /scratch/dblackle/results && grep -H -E "\"(NumQueries|TotalAnswerTime|PreprocessingTime|
@@ -136,7 +136,8 @@ RANKS_DIRS = g.BASELINES_DIRS + [os.path.dirname(os.path.abspath(__file__)), os.
 BASELINES_JSON = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines.json'),
                   os.path.join(g.DATASETS_ROOT, 'baselines.json')]
 DENSE_PRECISION_DIRS = RANKS_DIRS + [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines_out')]
-HOPPER_ROOT = {'results_simulated': '/scratch/dblackle/results_simulated/', 'results': '/scratch/dblackle/results/'}
+HOPPER_ROOT = {'results_simulated': '/scratch/dblackle/results_simulated/', 'results': '/scratch/dblackle/results/',
+               'results_real': '/scratch/dblackle/results/'}
 NEEDED_LIST_DIR = os.environ.get('NEEDED_LIST_DIR', g.FIGURE_DIR)   # rsync --files-from lists land here
 # ================================================================================================= end CONFIG
 
@@ -431,8 +432,10 @@ def real_snapshot():
 
 
 def real_timing(r):
-    """(server ms/query, preprocessing s) from a real run of the same folder (REAL_TIMINGS snapshot, else REAL_DIRS),
-    or (None, None) (folder noted)"""
+    """(compute ms/query, preprocessing s): the run's own when it is a real run, else a real run of the same folder
+    (REAL_TIMINGS snapshot, else REAL_DIRS), else (None, None) (folder noted)"""
+    if r.get('source') == 'real' and num(r.get('total_time')):
+        return r['total_time'] * 1000, r.get('preprocessing_time')
     if r['folder'] in real_snapshot():
         return real_snapshot()[r['folder']]
     for root in REAL_DIRS:
@@ -496,7 +499,7 @@ def t1_row(label, r, flag, runs):
 def t1_pick(runs, t):
     """Table 1 / 1c pick: lowest T1_PICK at t, among the configs with a real run when T1_PREFER_REAL and any has one"""
     if T1_PREFER_REAL:
-        real = [r for r in runs if r['folder'] in real_snapshot()]
+        real = [r for r in runs if r.get('source') == 'real' or r['folder'] in real_snapshot()]
         r, flag = pick(real, t, T1_PICK)
         if r is not None and (flag == '' or pick(runs, t, T1_PICK)[1] == '*'):   # never trade +/-0.005 for +/-0.01
             return r, flag
@@ -512,7 +515,7 @@ def table1(nd):
     header = ['Protocol & MRR@10 & \\makecell{Offline\\\\download (GB)} & \\makecell{Preproc.\\\\time (s)} & '
               '\\makecell{Client\\\\storage (GB)} & \\makecell{Server\\\\storage (GB)} & \\makecell{Queries per\\\\preproc.} & '
               '\\makecell{Offline\\\\(MB/query)} & \\makecell{Online\\\\KB/query} & Rounds & WAN (s) & '
-              '\\makecell{Server\\\\ms/query}']
+              '\\makecell{Compute\\\\ms/query}']
     for d, targets in T1_TARGETS.items():
         body, lines = [], []
         dm = dense_mrr(d)
@@ -551,9 +554,9 @@ def table1(nd):
                     'per column in bold.', f'tab:cost-{d}', cols, header, body,
                     notes=['needs \\usepackage{booktabs,makecell}',
                            '* = MRR@10 matched within +/-0.01 (nothing within +/-0.005)',
-                           'dagger = server timing from the real run of the same config (real_timings.tsv, hopper); '
-                           'simulated runs have none. Bin / Tree real runs give the same MRR@10 as the simulated ones; '
-                           'PACMANN rebuilds its graph per run, so its real MRR@10 differs by up to 0.07',
+                           'dagger = measured on a real run (simulated runs have no timings). Compute ms/query = '
+                           'TotalAnswerTime / queries: the whole computation of answering (client + server, hint '
+                           'refreshes included), no network time; preproc. time = the first preprocessing',
                            'server storage = the PIR databases the server holds; for the download rows, the embedding file',
                            'double dagger = float32 exact dense (int8 not measured yet: run_dense_precision.slurm)',
                            'Tiptoe: offline = its centroids; offline MB/query = its single-use per-query token']))
@@ -1027,7 +1030,7 @@ def missing():
     for n in dict.fromkeys(NOTES):
         print(f'- {n}')
     if NEED_REAL:
-        print(f'- server ms/query and preprocessing time: simulated runs have none. Real runs of these {len(NEED_REAL)} '
+        print(f'- compute ms/query and preprocessing time: simulated runs have none. Real runs of these {len(NEED_REAL)} '
               'configs fill the two Table 1 columns (REAL=1 run_me.sh, or the matching slurm grid with '
               'SIMULATE=0):')
         for d, fo in sorted(NEED_REAL):
