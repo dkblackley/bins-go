@@ -83,9 +83,20 @@ DOC_COUNTS_FALLBACK = {'msmarco': 8_841_823, 'msmarco-v2-25m': 25_000_000, 'msma
 # ---- Table 1
 T1_TARGETS = {'msmarco': [0.25, 0.30], 'msmarco-v2': [0.08]}
 T1_PICK = 'client_mb'   # 'client_mb': the smallest client at T (the table's point); 'wan_on': the fastest, as Table 2
+T1_PREFER_REAL = True   # among the configs at T, only those with a real run (server timings) when there are any
 # where real (non-simulated) runs may hold server timings for the same folder name: the server ms/query and
 # preprocessing-time columns come from there, marked with a dagger
 REAL_DIRS = list(dict.fromkeys(g.RESULTS_DIRS + [os.path.join(g.DATASETS_ROOT, 'results')]))
+# ... and first of all from this snapshot of every real run on hopper (TotalAnswerTime / PreprocessingTime per folder),
+# so nothing has to be synced for them. Refresh (read-only on hopper, ~3,200 runs):
+#   ssh hopper 'cd /scratch/dblackle/results && grep -H -E "\"(NumQueries|TotalAnswerTime|PreprocessingTime|
+#     VecPreprocessingTime|Stage[123]PreprocessingTime|MaintainenceTime|Simulated|MRR|PeakAnonMB)\"" \
+#     bins_vec*_*_k10_*/metadata.json pacmann_*_k10_*/metadata.json tree_grid_*/metadata.json' > real_meta.txt
+# and rebuild the TSV the way its header says.
+REAL_TIMINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'real_timings.tsv')
+
+# ---- Table 1c: the same picks with every embedding stored as int8 (estimated, see int8_estimate)
+INT8_TAG_BYTES = 16   # per-hint bytes that don't shrink with the entry (Piano: an 8-byte tag + an 8-byte index)
 
 # ---- Table 1b
 CROSS_DATASETS = ['msmarco', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
@@ -124,6 +135,7 @@ RANKS_DIRS = g.BASELINES_DIRS + [os.path.dirname(os.path.abspath(__file__)), os.
 
 BASELINES_JSON = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines.json'),
                   os.path.join(g.DATASETS_ROOT, 'baselines.json')]
+DENSE_PRECISION_DIRS = RANKS_DIRS + [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines_out')]
 HOPPER_ROOT = {'results_simulated': '/scratch/dblackle/results_simulated/', 'results': '/scratch/dblackle/results/'}
 NEEDED_LIST_DIR = os.environ.get('NEEDED_LIST_DIR', g.FIGURE_DIR)   # rsync --files-from lists land here
 # ================================================================================================= end CONFIG
@@ -251,9 +263,25 @@ def fresh(run, rr):
     return False
 
 
+def sidecar(run, qids):
+    """(rr, recall) from <folder>/query_scores.json (written on hopper by ../query_stats.py), or None"""
+    p = os.path.join(ci.run_dir(run), 'query_scores.json')
+    if not os.path.exists(p):
+        return None
+    x = json.load(open(p))
+    by = {q: (a, b) for q, a, b in zip(x['qids'], x['rr'], x['recall'])}
+    if not all(q in by for q in qids):
+        return None
+    rr, rc = np.array([by[q][0] for q in qids]), np.array([by[q][1] for q in qids])
+    return (rr, rc) if fresh(run, rr) else None
+
+
 def per_query(run, qids, rel):
-    """(rr, recall) arrays over qids (a query missing from the file scores 0, as main.go), or None (no file, or a
-    stale one)"""
+    """(rr, recall) arrays over qids (a query missing from the file scores 0, as main.go), from the sidecar
+    query_scores.json or the ranking files; None when neither is here (or they are stale)"""
+    sc = sidecar(run, qids)
+    if sc is not None:
+        return sc
     lr, lc = ranked_lists(run, 'mrr'), ranked_lists(run, 'recall')
     if lr is None or lc is None:
         return None
@@ -267,8 +295,20 @@ def scored_qids(d):
     return sorted(q for q, r in rel.items() if r), rel
 
 
+def qs_meta(run):
+    """the QS_* keys ../query_stats.py wrote into metadata.json on hopper, or {} (absent or stale)"""
+    m = meta(run)
+    if 'QS_MRR' not in m or m.get('QS_Stale') == 'true' or abs(float(m['QS_MRR']) - run['mrr']) > g.CI_MISMATCH_TOL:
+        return {}
+    return m
+
+
 def mrr_ci(run):
-    """(mean, lo, hi) of the run's MRR@10 over its queries (95% bootstrap), or None without per-query files"""
+    """(mean, lo, hi) of the run's MRR@10 over its queries (95% bootstrap): from metadata.json (query_stats.py), else
+    from the per-query files; None without either"""
+    m = qs_meta(run)
+    if 'QS_MRR_CI95Lo' in m:
+        return float(m['QS_MRR']), float(m['QS_MRR_CI95Lo']), float(m['QS_MRR_CI95Hi'])
     qids, rel = scored_qids(run['dataset'])
     if not qids:
         return None
@@ -377,8 +417,24 @@ def queries_per_preproc(r):
     return n / max(counts) if counts else None
 
 
+_REAL = {}
+
+
+def real_snapshot():
+    if not _REAL and os.path.exists(REAL_TIMINGS):
+        for line in open(REAL_TIMINGS):
+            p = line.rstrip('\n').split('\t')
+            if line.startswith(('#', 'folder')) or len(p) < 4:
+                continue
+            _REAL[p[0]] = (float(p[2]), float(p[3]))
+    return _REAL
+
+
 def real_timing(r):
-    """(server ms/query, preprocessing s) from a real run of the same folder, or (None, None) (folder noted)"""
+    """(server ms/query, preprocessing s) from a real run of the same folder (REAL_TIMINGS snapshot, else REAL_DIRS),
+    or (None, None) (folder noted)"""
+    if r['folder'] in real_snapshot():
+        return real_snapshot()[r['folder']]
     for root in REAL_DIRS:
         p = os.path.join(root, r['folder'], 'metadata.json')
         if not os.path.exists(p):
@@ -437,13 +493,24 @@ def t1_row(label, r, flag, runs):
     return cells, vals
 
 
+def t1_pick(runs, t):
+    """Table 1 / 1c pick: lowest T1_PICK at t, among the configs with a real run when T1_PREFER_REAL and any has one"""
+    if T1_PREFER_REAL:
+        real = [r for r in runs if r['folder'] in real_snapshot()]
+        r, flag = pick(real, t, T1_PICK)
+        if r is not None and (flag == '' or pick(runs, t, T1_PICK)[1] == '*'):   # never trade +/-0.005 for +/-0.01
+            return r, flag
+    return pick(runs, t, T1_PICK)
+
+
 def table1(nd):
     section('TABLE 1 (item 1): symmetric cost table at one MRR@10 per block')
-    print(f"pick: lowest {T1_PICK} among the configs at T (frozen_values.matching), no client-storage filter; "
+    print(f"pick: lowest {T1_PICK} among the configs at T (frozen_values.matching)"
+          f"{', preferring configs with a real run' if T1_PREFER_REAL else ''}, no client-storage filter; "
           f"GB = {'GiB' if GB == 2 ** 30 else '1e9 B'}")
     cols = 'l' + 'r' * 11
     header = ['Protocol & MRR@10 & \\makecell{Offline\\\\download (GB)} & \\makecell{Preproc.\\\\time (s)} & '
-              '\\makecell{Client\\\\storage (GB)} & \\makecell{Server\\\\DB (GB)} & \\makecell{Queries per\\\\preproc.} & '
+              '\\makecell{Client\\\\storage (GB)} & \\makecell{Server\\\\storage (GB)} & \\makecell{Queries per\\\\preproc.} & '
               '\\makecell{Offline\\\\(MB/query)} & \\makecell{Online\\\\KB/query} & Rounds & WAN (s) & '
               '\\makecell{Server\\\\ms/query}']
     for d, targets in T1_TARGETS.items():
@@ -457,7 +524,7 @@ def table1(nd):
                 runs = variant_runs(nd, key, d, filt=False)
                 if not runs:
                     continue
-                r, flag = pick(runs, t, T1_PICK)
+                r, flag = t1_pick(runs, t)
                 cells, v = t1_row(label, r, flag or '', runs)
                 rows.append(cells)
                 vals.append(v)
@@ -469,7 +536,9 @@ def table1(nd):
             body += rows
             for prec, nb in (('float32', 4), ('int8', 1)):
                 gb = embed_gb(d, nb)
-                body.append([f'Download all embeddings ({prec})', (f'{dm:.3f}' if dm else '--') + ('$^\\ddagger$' if nb == 1 else ''),
+                dq = dense_precision(d).get(prec, {}).get('MRR')
+                body.append([f'Download all embeddings ({prec})',
+                             f'{dq:.3f}' if dq else (f'{dm:.3f}' if dm else '--') + ('$^\\ddagger$' if nb == 1 else ''),
                              f_gb(gb), '--', f_gb(gb), f_gb(gb), '$\\infty$', '0', '0', '0', '0', '0'])
             body.append(('rule',))
         body = body[:-1]
@@ -482,9 +551,11 @@ def table1(nd):
                     'per column in bold.', f'tab:cost-{d}', cols, header, body,
                     notes=['needs \\usepackage{booktabs,makecell}',
                            '* = MRR@10 matched within +/-0.01 (nothing within +/-0.005)',
-                           'dagger = server timing from a real run of the same folder name (simulated runs have none); '
-                           'PILLAR-Bin real runs may predate the 2026-11-13 index rebuild: same DB shape, older index',
-                           'double dagger = MRR@10 of float32 exact dense; int8 quantisation not measured',
+                           'dagger = server timing from the real run of the same config (real_timings.tsv, hopper); '
+                           'simulated runs have none. Bin / Tree real runs give the same MRR@10 as the simulated ones; '
+                           'PACMANN rebuilds its graph per run, so its real MRR@10 differs by up to 0.07',
+                           'server storage = the PIR databases the server holds; for the download rows, the embedding file',
+                           'double dagger = float32 exact dense (int8 not measured yet: run_dense_precision.slurm)',
                            'Tiptoe: offline = its centroids; offline MB/query = its single-use per-query token']))
         print('\n'.join(lines))
 
@@ -535,6 +606,114 @@ def table1b(nd):
                 'embedding file.'.replace('%', '\\%'), 'tab:crossover', 'l' + 'r' * len(ds), header, body,
                 notes=['* = MRR@10 matched within +/-0.01']))
     print('\n'.join(lines))
+
+
+# ------------------------------------------------------------------------------------------------ Table 1c
+
+_DP = {}
+
+
+def dense_precision(d):
+    """{precision: {'MRR', 'Recall', 'GB'}} from ../dense_precision.py's <d>_dense_precision.json, or {}"""
+    if d not in _DP:
+        _DP[d] = {}
+        for root in DENSE_PRECISION_DIRS:
+            p = os.path.join(root, f'{d}_dense_precision.json')
+            if os.path.exists(p):
+                _DP[d] = json.load(open(p))
+                break
+    return _DP[d]
+
+
+def int8_estimate(r):
+    """client / server DB / amortized offline download of the same config with every embedding stored as int8
+    (EMBED_DIM x 4 B -> EMBED_DIM x 1 B), estimated from its float32 run. A Piano DB and its offline stream are
+    entries x entry bytes, so an embedding-bearing DB shrinks by E'/E; the client keeps hints of entry size plus
+    INT8_TAG_BYTES of tags each, so it shrinks by (E' + tags) / (E + tags), with E = one embedding (the conservative
+    end: Tree's stage-3 and 1-round Bin's entries hold several). What holds embeddings:
+      PILLAR-Bin 1-round: every entry is dpb embeddings     PILLAR-Bin 2-round: the embedding DB (_vec), not the ID DB
+      PILLAR-Tree: stage 3 (blocks of embeddings)           PACMANN: each entry = embedding + 4-byte neighbour ids
+    Online traffic shrinks too (a PIR answer is entry-sized) but is not estimated. Returns MB / KB values, or None."""
+    e32, e8 = EMBED_DIM * 4, EMBED_DIM
+    f_db, f_cl = e8 / e32, (e8 + INT8_TAG_BYTES) / (e32 + INT8_TAG_BYTES)
+    m, kb = r['method'], r.get('preproc_kb', math.nan)
+    if m == 'bins' and r.get('vec') == 1:
+        dpb = r.get('dpb', 1)
+        f_cl1 = (dpb * e8 + INT8_TAG_BYTES) / (dpb * e32 + INT8_TAG_BYTES)
+        return {'client': r['client_mb'] * f_cl1, 'db': r['db_size_mb'] * f_db, 'offline_kb': kb * f_db}
+    if m == 'bins':
+        return {'client': r['client_storage_mb_bm25'] + r['client_storage_mb_vec'] * f_cl,
+                'db': r['db_size_mb_bm25'] + r['db_size_mb_vec'] * f_db,
+                'offline_kb': r.get('preproc_kb_bm25', 0) + r.get('preproc_kb_vec', 0) * f_db}
+    if m == 'tree':
+        levels = max(1, round(float(meta(r).get('Stage1Rounds', r['num_queries'])) / r['num_queries']))
+        w = {x: r.get(f'preproc_rounds_{x}', 0) / (levels if x == 's1' else 1) * r[f'db_size_mb_{x}']
+             for x in ('s1', 's2', 's3')}
+        share3 = w['s3'] / sum(w.values()) if sum(w.values()) else 0   # stage 3's share of the offline stream
+        return {'client': r['client_storage_mb'] - r['client_storage_mb_s3'] * (1 - f_cl),
+                'db': r['db_size_mb'] - r['db_size_mb_s3'] * (1 - f_db),
+                'offline_kb': kb * (1 - share3 * (1 - f_db))}
+    if m == 'pacmann':
+        n = doc_count(r['dataset'])
+        e = r['db_size_mb'] * 2 ** 20 / n if n else math.nan   # embedding + neighbour ids
+        if not num(e) or e <= e32:
+            return None
+        en = e - e32 + e8
+        return {'client': r['client_mb'] * (en + INT8_TAG_BYTES) / (e + INT8_TAG_BYTES), 'db': r['db_size_mb'] * en / e,
+                'offline_kb': kb * en / e}
+    return None
+
+
+def table1c(nd):
+    section('TABLE 1c (item 1): the Table 1 picks with int8 embeddings (estimated), and server storage')
+    header = ['Protocol & MRR@10 & \\makecell{Client (GB)\\\\float32} & \\makecell{Client (GB)\\\\int8} & '
+              '\\makecell{Server (GB)\\\\float32} & \\makecell{Server (GB)\\\\int8} & '
+              '\\makecell{Server vs.\\\\float32 file} & \\makecell{Offline int8\\\\(MB/query)}']
+    for d, targets in T1_TARGETS.items():
+        body, lines = [], []
+        f32, i8 = embed_gb(d, 4), embed_gb(d, 1)
+        dp = dense_precision(d)
+        for t in targets:
+            body.append(('group', f'MRR@10 = {t:.2f}'))
+            for key, label, m, _ in VARIANTS:
+                if m in ('tiptoe', 'coeus'):
+                    continue
+                runs = variant_runs(nd, key, d, filt=False)
+                if not runs:
+                    continue
+                r, flag = t1_pick(runs, t)
+                est = int8_estimate(r) if r else None
+                if est is None:
+                    body.append([label, '\\multicolumn{7}{l}{no config at this MRR@10}'])
+                    continue
+                c32, c8 = r['client_mb'] * 2 ** 20 / GB, est['client'] * 2 ** 20 / GB
+                s32, s8 = r['db_size_mb'] * 2 ** 20 / GB, est['db'] * 2 ** 20 / GB
+                body.append([label, fv.r2(r['mrr'], 3) + (flag or ''), f_gb(c32), bold(f_gb(c8), c8 < i8), f_gb(s32),
+                             f_gb(s8), bold(f'{s32 / f32:.2f}$\\times$', s32 < f32), f(est['offline_kb'] / 1024, 1)])
+                lines.append(f"  T={t:.2f} {key:<8} client {c32:.2f} -> {c8:.2f} GB, server {s32:.2f} -> {s8:.2f} GB "
+                             f"({s32 / f32:.2f}x the float32 file), offline {r.get('preproc_kb', math.nan) / 1024:.1f} -> "
+                             f"{est['offline_kb'] / 1024:.1f} MB/q  [{r['folder']}]")
+            for prec, gb in (('float32', f32), ('int8', i8)):
+                q = dp.get(prec, {}).get('MRR') or (dense_mrr(d) if prec == 'float32' else None)
+                body.append([f'Download all embeddings ({prec})', f'{q:.3f}' if q else '--',
+                             f_gb(gb) if prec == 'float32' else '--', f_gb(gb) if prec == 'int8' else '--',
+                             f_gb(gb) if prec == 'float32' else '--', f_gb(gb) if prec == 'int8' else '--',
+                             '1.00$\\times$' if prec == 'float32' else '0.25$\\times$', '0'])
+            body.append(('rule',))
+        body = body[:-1]
+        print(f'\n--- {DATASET_LABELS.get(d, d)}: float32 file {f32:.2f} GB, int8 file {i8:.2f} GB'
+              + (f"; exact dense MRR@10 float32 {dp['float32']['MRR']:.4f}, int8 {dp['int8']['MRR']:.4f}" if 'int8' in dp
+                 else '; int8 exact-dense MRR@10 not measured yet (run_dense_precision.slurm)'))
+        print(latex(f'Storage of the Table~\\ref{{tab:cost-{d}}} configs if every embedding were stored as int8 '
+                    f'({DATASET_LABELS.get(d, d)}). The int8 columns are estimated from the float32 runs: Piano databases '
+                    'and offline downloads scale with the entry size, hints with the entry size plus fixed tags. Bold '
+                    'client: below the int8 embedding file; bold ratio: a server that stores less than the float32 '
+                    'embedding file.', f'tab:int8-{d}', 'l' + 'r' * 7, header, body,
+                    notes=['MRR@10 is measured at float32; int8 changes the final cosine re-rank of Bin / Tree by '
+                           'about as much as it changes exact dense (the download rows)',
+                           'PILLAR-Bin 2-round stores only the embeddings of documents in some bin (-vecPrune), '
+                           'so its server can hold less than the full embedding file']))
+        print('\n'.join(lines))
 
 
 # ------------------------------------------------------------------------------------------------- Table 2
@@ -776,16 +955,19 @@ def table5(nd):
 # ------------------------------------------------------------------------------------------------- Table 6
 
 def read_ranks(d):
+    """({qid: BM25 rank of the first gold doc, 0 = beyond the depth}, {qid: exact-dense Recall@10} or None, path)
+    from <d>_bm25_gold_rank.tsv (cmd/plain_baselines -dump-ranks, or baselines.py --dump-ranks)"""
     for root in RANKS_DIRS:
         p = os.path.join(root, f'{d}_bm25_gold_rank.tsv')
         if os.path.exists(p):
-            ranks = {}
+            ranks, dense = {}, {}
             for line in open(p):
-                parts = line.split('\t')
+                parts = line.rstrip('\n').split('\t')
                 if len(parts) >= 2 and parts[1].strip().lstrip('-').isdigit():
                     ranks[parts[0]] = int(parts[1])
-            dense_p = os.path.join(root, f'{d}_dense_run.json')
-            return ranks, (json.load(open(dense_p)) if os.path.exists(dense_p) else None), p
+                    if len(parts) >= 4 and parts[3] not in ('', 'nan', 'NaN'):
+                        dense[parts[0]] = float(parts[3])
+            return ranks, dense or None, p
     return None, None, None
 
 
@@ -795,11 +977,10 @@ def table6(nd):
     ranks, dense, path = read_ranks(d)
     if ranks is None:
         print(f'no {d}_bm25_gold_rank.tsv in {RANKS_DIRS}: run baselines.py --dump-ranks (see the end)')
-        NOTES.append(f'Table 6 needs the BM25 rank of each query\'s first gold passage (+ the exact-dense top 10). On '
-                     f'hopper, as a job (BM25 over the Lucene index + exact dense over every embedding): cd '
-                     f'/scratch/dblackle/bins-go && python baselines.py --datasets {d} --dataset-root '
-                     f'/scratch/dblackle/datasets --depth 1000 --dump-ranks --out baselines_out ; then copy '
-                     f'baselines_out/{d}_bm25_gold_rank.tsv and {d}_dense_run.json into ../baselines_out/ here')
+        NOTES.append(f'Table 6 needs each query\'s BM25 rank of its first gold passage. On hopper: EXTRA_ARGS='
+                     f'"-dump-ranks baselines_out" bash run_plain_baselines.sh {d} ; then sbatch run_query_stats.slurm '
+                     f'(writes the per-bucket Recall@10 into metadata.json); copy baselines_out/{d}_bm25_gold_rank.tsv '
+                     f'into ../baselines_out/ here (exact dense\'s column comes from it)')
         return
     _, rel = scored_qids(d)
     picks = {}
@@ -811,8 +992,6 @@ def table6(nd):
             picks[m] = pick(runs, T6_PICK, 'wan_on')[0]
         if picks[m]:
             print(detail(m, picks[m]))
-    lists = {m: ranked_lists(r, 'recall') if r and mrr_ci(r) else None for m, r in picks.items()}   # no stale files
-    lists['dense'] = dense
     header = ['Bucket & Queries & ' + ' & '.join(T3_LABELS.get(m, m) for m in T6_METHODS) + ' & Exact dense']
     body = []
     for lo, hi, label in BUCKETS:
@@ -821,12 +1000,18 @@ def table6(nd):
         else:
             qs = [q for q, rk in ranks.items() if lo <= rk <= hi and rel.get(q)]
         cells = [label, f'{len(qs):,}']
-        for m in T6_METHODS + ['dense']:
-            ls = lists.get(m)
-            if not ls or not qs:
-                cells.append('--')
+        tag = {1: '1to10', 11: '11to1000', 1001: 'Over1000'}[lo]
+        for m in T6_METHODS:
+            r = picks.get(m)
+            mq = qs_meta(r) if r else {}
+            if f'QS_RecallBM25Rank{tag}' in mq:     # computed on hopper (query_stats.py)
+                cells.append(f"{float(mq[f'QS_RecallBM25Rank{tag}']):.3f}")
                 continue
-            cells.append(f'{np.mean([len(set(ls.get(q, [])[:K]) & rel[q]) / len(rel[q]) for q in qs]):.3f}')
+            ls = ranked_lists(r, 'recall') if r and mrr_ci(r) else None   # local lists (not stale)
+            cells.append(f'{np.mean([len(set(ls.get(q, [])[:K]) & rel[q]) / len(rel[q]) for q in qs]):.3f}'
+                         if ls and qs else '--')
+        dq = [dense[q] for q in qs if dense and q in dense]
+        cells.append(f'{np.mean(dq):.3f}' if dq else '--')
         body.append(cells)
     print(latex(f'Recall@10 by the BM25 rank of the first relevant passage ({DATASET_LABELS.get(d, d)}), each '
                 'protocol at its best-MRR@10 config.' if T6_PICK == 'best' else
@@ -869,7 +1054,7 @@ def missing():
           'hold faithfulness / answer relevancy only')
 
 
-TABLES = {'1': table1, '1b': table1b, '2': table2, '3': table3, '5': table5, '6': table6}
+TABLES = {'1': table1, '1b': table1b, '1c': table1c, '2': table2, '3': table3, '5': table5, '6': table6}
 
 
 def main():

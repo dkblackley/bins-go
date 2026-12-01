@@ -902,6 +902,9 @@ func main() {
 	threads := flag.Int("threads", runtime.GOMAXPROCS(0), "worker threads")
 	maxQueries := flag.Int("max-queries", 0, "only the first N scorable queries (0 = all), for a quick test")
 	skipDense := flag.Bool("skip-dense", false, "BM25 only (Dense/Hybrid left out)")
+	dumpRanks := flag.String("dump-ranks", "", "also write <dir>/<name>_bm25_gold_rank.tsv: per query the BM25 rank of "+
+		"its first relevant doc (0 = not in the top -depth) and exact dense's Recall@k / RR@k at the first -k "+
+		"(plotting/reviewer_tables.py, Table 6)")
 	flag.Parse()
 	log.SetFlags(log.Ltime)
 
@@ -1022,6 +1025,7 @@ func main() {
 	}
 	timings := map[string]float64{"corpus_pass_s": round1(tIndex.Seconds()), "bm25_search_s": round1(tBM25.Seconds())}
 
+	var de [][]hit
 	if docs != nil {
 		qv := openNpy(p.queryVec)
 		if qv.cols != docs.cols {
@@ -1041,7 +1045,7 @@ func main() {
 		}
 		syscall.Madvise(docs.raw, syscall.MADV_SEQUENTIAL)
 		t2 := time.Now()
-		de := denseSearch(docs, qvecs, *depth, *threads)
+		de = denseSearch(docs, qvecs, *depth, *threads)
 		tDense := time.Since(t2)
 		log.Printf("dense search: %.1fs", tDense.Seconds())
 		syscall.Madvise(docs.raw, syscall.MADV_RANDOM)
@@ -1061,6 +1065,9 @@ func main() {
 		entry["HybridRRF"] = evaluate(hrrf, rel, numRel, ks)
 		timings["dense_search_s"] = round1(tDense.Seconds())
 	}
+	if *dumpRanks != "" {
+		writeRanks(*dumpRanks, *name, qs, bm, de, rel, numRel, *depth, ks[0])
+	}
 	timings["total_s"] = round1(time.Since(t0).Seconds())
 	entry["Timings"] = timings
 	entry["Date"] = time.Now().Format(time.RFC3339)
@@ -1069,6 +1076,48 @@ func main() {
 	pretty, _ := json.MarshalIndent(entry, "", "  ")
 	fmt.Printf("%s\n", pretty)
 	log.Printf("wrote %s[%q] in %.0fs", *out, *name, time.Since(t0).Seconds())
+}
+
+// writeRanks: per query, the BM25 rank of the first relevant doc (1-based, 0 = not in the BM25 top depth) and, when
+// the dense search ran, exact dense's Recall@k and RR@k (NaN without it). Recall counts relevant docs missing from
+// the corpus in the denominator, as evaluate() and main.go do.
+func writeRanks(dir, name string, qs []query, bm, de [][]hit, rel []map[uint32]bool, numRel []int, depth, k int) {
+	check(os.MkdirAll(dir, 0o755))
+	path := fmt.Sprintf("%s/%s_bm25_gold_rank.tsv", strings.TrimRight(dir, "/"), name)
+	f, err := os.Create(path)
+	check(err)
+	w := bufio.NewWriter(f)
+	fmt.Fprintf(w, "qid\tbm25_rank\tdepth\tdense_recall%d\tdense_rr%d\n", k, k)
+	for i, q := range qs {
+		rank := 0
+		for r, h := range bm[i] {
+			if rel[i][h.row] {
+				rank = r + 1
+				break
+			}
+		}
+		recall, rr := math.NaN(), math.NaN()
+		if de != nil {
+			found := 0
+			rr = 0
+			for r, h := range de[i] {
+				if r >= k {
+					break
+				}
+				if rel[i][h.row] {
+					found++
+					if rr == 0 {
+						rr = 1 / float64(r+1)
+					}
+				}
+			}
+			recall = float64(found) / float64(max(numRel[i], 1))
+		}
+		fmt.Fprintf(w, "%s\t%d\t%d\t%.6f\t%.6f\n", q.ID, rank, depth, recall, rr)
+	}
+	check(w.Flush())
+	check(f.Close())
+	log.Printf("wrote %s", path)
 }
 
 func sliceRows(h [][]hit) [][]uint32 {
