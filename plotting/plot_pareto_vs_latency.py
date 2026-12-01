@@ -240,24 +240,29 @@ ROW_MODE = True         # True: ONE figure, figures/pareto_comparison_rows.pdf, 
                         # row keeps its own x ticks, as the datasets have different latency axes.
                         # False: the 2x2 figure per dataset above
 ROW_Y_KEYS = ['mrr', 'recall', 'faithfulness', 'answer_relevancy']   # the columns, left to right
-ROW_Y_LABELS = 'shared'          # where the metric names go, rotated on the y side:
+ROW_Y_LABELS = 'per_axis'          # where the metric names go, rotated on the y side:
                                  #   'shared'    one big label per column, centred on the whole column
                                  #               (spanning every row)
                                  #   'per_axis'  a smaller label on every panel's own y axis
-ROW_Y_LABEL_SIZE = {'shared': 16, 'per_axis': 10}   # their font size, per ROW_Y_LABELS
+ROW_Y_LABEL_SIZE = {'shared': 16, 'per_axis': 12}   # their font size, per ROW_Y_LABELS
 ROW_PER_AXIS_LABEL_Y = 0.42      # 'per_axis' only: height of each label up its panel (0 = bottom, 1 = top),
                                  # a little under the middle so the arrow above it stays inside the panel
 ROW_TITLE = 'PPRAG Comparison'   # None for no title
-ROW_PANEL_SIZE = (2.0, 1.05)     # (width, height) of one panel's cell, in inches, tick labels and y label
+ROW_TITLE_PAD = 0.1              # space between the bottom of ROW_TITLE and the top of the plots, in inches
+                                 # (the figure grows by it, so the panels keep their size)
+ROW_TITLE_SIZE = 20
+ROW_PANEL_SIZE = (1.6, 1.0)     # (width, height) of one panel's cell, in inches, tick labels and y label
                                  # included; the title, latency label and legend are added on top of that
 ROW_PANEL_GAP = 0.02             # space between columns, as a fraction of the figure width
 ROW_ROW_GAP = 0.12               # space between rows, as a fraction of the figure height
 ROW_TICK_SIZE = 11               # tick labels in row mode
-ROW_DATASET_STRIP = 0.4          # width of the strip down the left that holds the dataset names, in inches
-ROW_DATASET_SIZE = 13            # the dataset names
+ROW_DATASET_STRIP = 0.2          # width of the strip down the left that holds the dataset names, in inches
+ROW_DATASET_SIZE = 14            # the dataset names
 ROW_DATASET_WEIGHT = 'bold'      # 'normal' for regular Times New Roman
-ROW_LEGEND_ROWS = None           # legend lines in row mode; None puts every entry on one line (the
-                                 # figure is wide enough), or e.g. LEGEND_ROWS-style [['bins', 'tree'], [...]]
+ROW_LEGEND_ROWS = None           # legend lines in row mode, LEGEND_ROWS-style; None takes g.METHOD_LEGEND_ROWS
+                                 # ('Bin  Tree', then 'PACMANN  Coeus  Tiptoe') and adds the frontier to
+                                 # the last line, unless that line already holds ROW_LEGEND_ROW_MAX entries
+ROW_LEGEND_ROW_MAX = 4
 
 
 # ==========================================
@@ -706,17 +711,16 @@ def nice_step(size):
     return next(m * power for m in (1, 2, 2.5, 5, 10) if m * power >= size * (1 - 1e-9))
 
 
-def legend_rows(drawn, rows=LEGEND_ROWS, one_line=False):
-    """`rows` (LEGEND_ROWS), or the default built from g.METHOD_LEGEND_ROWS (all on one line when
-    one_line), without the methods not in `drawn`."""
-    if rows is None and one_line:
-        rows = [[m for m in g.METHOD_ORDER if m in drawn] + ['global']]
+def legend_rows(drawn, rows=LEGEND_ROWS, row_max=LEGEND_ROW_MAX):
+    """`rows` (LEGEND_ROWS), or the default built from g.METHOD_LEGEND_ROWS with 'global' added to
+    the last row (or a row of its own once that holds row_max entries), without the methods not
+    in `drawn`."""
     if rows is None:
         listed = {m for row in g.METHOD_LEGEND_ROWS for m in row}
         rows = list(g.METHOD_LEGEND_ROWS) + [[m for m in g.METHOD_ORDER if m not in listed]]
         rows = [[m for m in row if m in drawn] for row in rows]
         rows = [row for row in rows if row]
-        if rows and len(rows[-1]) < LEGEND_ROW_MAX:
+        if rows and len(rows[-1]) < row_max:
             rows[-1].append('global')
         else:
             rows.append(['global'])
@@ -807,7 +811,7 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
     if ROW_Y_LABELS not in ROW_Y_LABEL_SIZE:
         raise ValueError(f"ROW_Y_LABELS is {ROW_Y_LABELS!r}, expected one of {list(ROW_Y_LABEL_SIZE)}")
     n_rows, n_cols = len(rows), len(ROW_Y_KEYS)
-    height = n_rows * ROW_PANEL_SIZE[1] + 0.35 * bool(ROW_TITLE) + 0.3   # title, x label
+    height = n_rows * ROW_PANEL_SIZE[1] + 0.3   # + the x label; row_title() adds the title's room
     fig = plt.figure(figsize=(ROW_DATASET_STRIP + n_cols * ROW_PANEL_SIZE[0], height), layout='constrained')
     fig.get_layout_engine().set(hspace=ROW_ROW_GAP)
     strip, *columns = fig.subfigures(1, n_cols + 1, wspace=ROW_PANEL_GAP,
@@ -836,21 +840,41 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
 
     for r, (dataset, _) in enumerate(rows):   # x: middle of the strip, y: middle of the row's panels
         where = transforms.blended_transform_factory(strip.transSubfigure, axes[r][0].transAxes)
-        text = fig.text(0.1, 0.5, g.DATASET_LABELS.get(dataset, dataset), transform=where,
+        fig.text(0.1, 0.5, g.DATASET_LABELS.get(dataset, dataset), transform=where,
                         rotation=90, ha='left', va='center',   # at the outer edge, away from the y labels
                         fontsize=ROW_DATASET_SIZE, fontweight=ROW_DATASET_WEIGHT)
-        text.set_in_layout(False)   # its room is the strip, kept by ROW_DATASET_STRIP
+        # its room is the strip (ROW_DATASET_STRIP): constrained layout ignores figure texts, but
+        # savefig's tight crop counts it, so it is never cut off at the edge
 
     log = axes[-1][0].get_xscale() == 'log'
     text = SUP_X_LABELS.get(x_key, x_label(x_key)) + (X_LOG_SUFFIX if log else '')
     g.add_arrow(fig.supxlabel(text, fontsize=X_LABEL_SIZE), x_key, 'x')
     if ROW_TITLE:
-        fig.suptitle(ROW_TITLE, fontsize=20)
+        row_title(fig, ROW_TITLE)
 
-    combined_legend(fig, drawn, legend_rows(drawn, ROW_LEGEND_ROWS, one_line=True))
+    combined_legend(fig, drawn, legend_rows(drawn, ROW_LEGEND_ROWS, ROW_LEGEND_ROW_MAX))
     center_supylabels(fig, columns, axes, shared)
     pu.save_figure(fig, 'pareto_comparison_rows')
     return stand_ins
+
+
+TITLE_EDGE = 0.04   # inches between the top of the figure and the title (constrained layout's own h_pad)
+
+
+def row_title(fig, title):
+    """
+    The title at the top, ROW_TITLE_PAD above the plots. Constrained layout reserves a fixed gap
+    under a suptitle it places itself, but leaves one given an explicit y alone, so the title gets
+    a y: the figure grows by the title's height plus the pad, and the layout is told (rect) to keep
+    the panels out of that band. The title stays "in layout" so savefig's tight crop keeps it.
+    """
+    text = fig.suptitle(title, fontsize=ROW_TITLE_SIZE, va='top', y=1.0)   # y given: not auto-placed
+    title_h = text.get_window_extent(fig.canvas.get_renderer()).height / fig.dpi
+    band = TITLE_EDGE + title_h + ROW_TITLE_PAD
+    height = fig.get_figheight() + band
+    fig.set_figheight(height)
+    text.set_y(1 - TITLE_EDGE / height)
+    fig.get_layout_engine().set(rect=(0, 0, 1, 1 - band / height))
 
 
 def center_supylabels(fig, columns, axes, labels):
