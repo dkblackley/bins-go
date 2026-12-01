@@ -26,6 +26,7 @@ import math
 
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
+import matplotlib.transforms as transforms
 from matplotlib.lines import Line2D
 
 import confidence as ci
@@ -234,20 +235,27 @@ LEGEND_STYLE = dict(handlelength=0.6, fontsize=13)   # on top of g.LEGEND_STYLE 
 # ==========================================
 
 ROW_MODE = True         # True: ONE figure, figures/pareto_comparison_rows.pdf, a row per dataset (its name
-                        # rotated down the left) and a column per ROW_Y_KEYS metric (its name above the top
-                        # row only, shared by the column), one ROW_TITLE, one latency label, one legend. Each
+                        # rotated down the far left) and a column per ROW_Y_KEYS metric (its name as the
+                        # y label, see ROW_Y_LABELS), one ROW_TITLE, one latency label, one legend. Each
                         # row keeps its own x ticks, as the datasets have different latency axes.
                         # False: the 2x2 figure per dataset above
 ROW_Y_KEYS = ['mrr', 'recall', 'faithfulness', 'answer_relevancy']   # the columns, left to right
+ROW_Y_LABELS = 'shared'          # where the metric names go, rotated on the y side:
+                                 #   'shared'    one big label per column, centred on the whole column
+                                 #               (spanning every row)
+                                 #   'per_axis'  a smaller label on every panel's own y axis
+ROW_Y_LABEL_SIZE = {'shared': 16, 'per_axis': 10}   # their font size, per ROW_Y_LABELS
+ROW_PER_AXIS_LABEL_Y = 0.42      # 'per_axis' only: height of each label up its panel (0 = bottom, 1 = top),
+                                 # a little under the middle so the arrow above it stays inside the panel
 ROW_TITLE = 'PPRAG Comparison'   # None for no title
-ROW_PANEL_SIZE = (2.0, 1.05)     # (width, height) of one panel's cell, in inches, tick labels included;
-                                 # the title, latency label and legend are added on top of that
-ROW_PANEL_GAP = 0.03             # space between columns, as a fraction of the figure width
+ROW_PANEL_SIZE = (2.0, 1.05)     # (width, height) of one panel's cell, in inches, tick labels and y label
+                                 # included; the title, latency label and legend are added on top of that
+ROW_PANEL_GAP = 0.02             # space between columns, as a fraction of the figure width
 ROW_ROW_GAP = 0.04               # space between rows, as a fraction of the figure height
 ROW_TICK_SIZE = 11               # tick labels in row mode
-ROW_COL_TITLE_SIZE = 14          # the metric names over the columns
-ROW_DATASET_SIZE = 15            # the dataset names down the left
-ROW_DATASET_WEIGHT = 'bold'
+ROW_DATASET_STRIP = 0.4          # width of the strip down the left that holds the dataset names, in inches
+ROW_DATASET_SIZE = 16            # the dataset names
+ROW_DATASET_WEIGHT = 'normal'    # 'bold' for Times New Roman Bold
 ROW_LEGEND_ROWS = None           # legend lines in row mode; None puts every entry on one line (the
                                  # figure is wide enough), or e.g. LEGEND_ROWS-style [['bins', 'tree'], [...]]
 
@@ -774,8 +782,13 @@ def dataset_panels(nested_data, dataset):
 def plot_rows(nested_data, datasets, x_key=X_KEY):
     """
     ROW_MODE: one figure, a row per dataset and a ROW_Y_KEYS column per metric. The metric
-    names head the columns (top row only), the dataset names run down the left of each row,
-    every row keeps its own x tick labels, and the title, latency label and legend appear once.
+    names are the y labels (ROW_Y_LABELS: one per column or one per panel), the dataset names
+    run down a strip on the far left, every row keeps its own x tick labels, and the title,
+    latency label and legend appear once.
+
+    Each column is its own subfigure, so its supylabel can be centred on the whole column;
+    the dataset names sit in a narrow subfigure of their own, each one pinned (by a blended
+    transform) to the vertical middle of its row, so it follows wherever the layout puts it.
     """
     rows = []   # (dataset, panel_runs)
     stand_ins = 0
@@ -791,27 +804,42 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
         pu.log.warning("pareto_comparison_rows: no dataset to draw, no figure")
         return 0
 
+    if ROW_Y_LABELS not in ROW_Y_LABEL_SIZE:
+        raise ValueError(f"ROW_Y_LABELS is {ROW_Y_LABELS!r}, expected one of {list(ROW_Y_LABEL_SIZE)}")
     n_rows, n_cols = len(rows), len(ROW_Y_KEYS)
-    height = n_rows * ROW_PANEL_SIZE[1] + 0.35 * bool(ROW_TITLE) + 0.3 + 0.3   # title, column names, x label
-    fig = plt.figure(figsize=(n_cols * ROW_PANEL_SIZE[0], height), layout='constrained')
-    fig.get_layout_engine().set(wspace=ROW_PANEL_GAP, hspace=ROW_ROW_GAP)
-    axes = fig.subplots(n_rows, n_cols, squeeze=False)   # no sharex: each dataset has its own latency axis
+    height = n_rows * ROW_PANEL_SIZE[1] + 0.35 * bool(ROW_TITLE) + 0.3   # title, x label
+    fig = plt.figure(figsize=(ROW_DATASET_STRIP + n_cols * ROW_PANEL_SIZE[0], height), layout='constrained')
+    fig.get_layout_engine().set(hspace=ROW_ROW_GAP)
+    strip, *columns = fig.subfigures(1, n_cols + 1, wspace=ROW_PANEL_GAP,
+                                     width_ratios=[ROW_DATASET_STRIP] + [ROW_PANEL_SIZE[0]] * n_cols)
+    # one column of panels per subfigure; no sharex: each dataset has its own latency axis
+    axes = list(zip(*(col.subplots(n_rows, 1, squeeze=False)[:, 0] for col in columns)))   # axes[row][col]
 
-    drawn = set()
-    for r, (dataset, panel_runs) in enumerate(rows):
-        for c, y_key in enumerate(ROW_Y_KEYS):
+    drawn, shared = set(), []
+    label_size = ROW_Y_LABEL_SIZE[ROW_Y_LABELS]
+    for c, (col, y_key) in enumerate(zip(columns, ROW_Y_KEYS)):
+        for r, (dataset, panel_runs) in enumerate(rows):
             ax = axes[r][c]
             if not pu.metrics_with_data(panel_runs(y_key), x_key, [y_key]):
                 pu.warn_once("pareto_comparison_rows: %s has no run with %s, panel left empty", dataset, y_key)
                 ax.set_axis_off()
                 continue
             drawn |= draw_panel(ax, panel_runs(y_key), dataset, y_key, x_key, tick_size=ROW_TICK_SIZE)
-        axes[r][0].set_ylabel(g.DATASET_LABELS.get(dataset, dataset), fontsize=ROW_DATASET_SIZE,
-                              fontweight=ROW_DATASET_WEIGHT, labelpad=6)
-    fig.align_ylabels(axes[:, 0])   # dataset names in one column, whatever the tick label widths
+            if ROW_Y_LABELS == 'per_axis':
+                g.add_arrow(ax.set_ylabel(g.label(y_key, K), fontsize=label_size, y=ROW_PER_AXIS_LABEL_Y),
+                            y_key, 'y')
+        if ROW_Y_LABELS == 'shared':   # one per column, centred on its panels in center_supylabels
+            shared.append(col.supylabel(g.label(y_key, K), fontsize=label_size))
+            g.add_arrow(shared[-1], y_key, 'y')
+        else:
+            col.align_ylabels([axes[r][c] for r in range(n_rows)])
 
-    for c, y_key in enumerate(ROW_Y_KEYS):   # metric names once, over the top row
-        g.add_arrow(axes[0][c].set_title(g.label(y_key, K), fontsize=ROW_COL_TITLE_SIZE), y_key, 'x')
+    for r, (dataset, _) in enumerate(rows):   # x: middle of the strip, y: middle of the row's panels
+        where = transforms.blended_transform_factory(strip.transSubfigure, axes[r][0].transAxes)
+        text = fig.text(0.1, 0.5, g.DATASET_LABELS.get(dataset, dataset), transform=where,
+                        rotation=90, ha='left', va='center',   # at the outer edge, away from the y labels
+                        fontsize=ROW_DATASET_SIZE, fontweight=ROW_DATASET_WEIGHT)
+        text.set_in_layout(False)   # its room is the strip, kept by ROW_DATASET_STRIP
 
     log = axes[-1][0].get_xscale() == 'log'
     text = SUP_X_LABELS.get(x_key, x_label(x_key)) + (X_LOG_SUFFIX if log else '')
@@ -820,8 +848,26 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
         fig.suptitle(ROW_TITLE, fontsize=20)
 
     combined_legend(fig, drawn, legend_rows(drawn, ROW_LEGEND_ROWS, one_line=True))
+    center_supylabels(fig, columns, axes, shared)
     pu.save_figure(fig, 'pareto_comparison_rows')
     return stand_ins
+
+
+def center_supylabels(fig, columns, axes, labels):
+    """
+    Move each column's shared y label (a supylabel, which sits at the middle of its whole
+    subfigure, x tick labels included) to the middle of the column's plot area: halfway
+    between the top of the first panel and the bottom of the last. Constrained layout only
+    sets a supylabel's x, so the y set here survives the layout pass on save.
+    """
+    if not labels:
+        return
+    fig.draw_without_rendering()
+    for c, (col, text) in enumerate(zip(columns, labels)):
+        to_col = col.transSubfigure.inverted()
+        top = to_col.transform(axes[0][c].get_window_extent().p1)[1]
+        bottom = to_col.transform(axes[-1][c].get_window_extent().p0)[1]
+        text.set_y((top + bottom) / 2)
 
 
 def plot_dataset(nested_data, dataset, x_key=X_KEY):
