@@ -46,12 +46,12 @@ if [[ -z "${SINCE:-}" ]]; then
     if [[ -s "$SINCE_FILE" ]]; then SINCE=$(<"$SINCE_FILE"); else SINCE=$(date -d '-14 days' +%F); fi
 fi
 SINCE_SP="${SINCE/T/ }"   # "2026-11-09 05:12:00" for find -newermt and the fail files
-METHODS="${METHODS:-bins pacmann tree tiptoe coeus}"
+METHODS="${METHODS:-bins pacmann tree treeabl tiptoe coeus}"   # treeabl = tree ablation (tree_ablation_grid.sh; "tree-abl" works too)
 DATASETS="${*:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
 OUT="logs/check/$(date +%Y%m%d_%H%M%S)"; mkdir -p "$OUT"
 echo "Checking $([[ "$SIMULATE" == 1 ]] && echo "SIMULATED runs ($RES; REAL=1 for the real runs)" || echo "REAL runs ($RES)")"
 echo "Failures since $SINCE ($([[ -s "$SINCE_FILE" ]] && echo "set by run_me.sh / --mark in $SINCE_FILE" || echo "default: 14 days")). SINCE=... to change it."
-has() { [[ " $METHODS " == *" $1 "* ]]; }
+has() { [[ " $METHODS " == *" $1 "* || ( $1 == treeabl && " $METHODS " == *" tree-abl "* ) ]]; }
 hr() { printf '\n==== %s\n' "$*"; }
 
 # ---------------------------------------------------------------------------------------------------- 1. queue
@@ -91,7 +91,7 @@ else
     echo "  last lines of the newest FAILED / OUT_OF_MEMORY / TIMEOUT task of each group (its log in logs/):"
     while IFS='|' read -r name st n id end; do
         [[ $st == FAILED || $st == OUT_OF_MEMORY || $st == TIMEOUT ]] || continue
-        case $name in bins_*) pre=Bins;; pacmann_*) pre=Pacmann;; tree_*) pre=Tree;; tiptoe_msmarco-v2*|Tiptoe_MSv2) pre=TiptoeV2;;
+        case $name in bins_*) pre=Bins;; pacmann_*) pre=Pacmann;; tree_*|treeabl_*) pre=Tree;; tiptoe_msmarco-v2*|Tiptoe_MSv2) pre=TiptoeV2;;
                       tiptoe_*|Tiptoe*) pre=Tiptoe;; coeus_*|Coeus*) pre=Coeus;; *) continue;; esac
         [[ $id == *_* && $id != *\[* ]] || continue
         echo "  -- $name $st  (newest: $id, ended $end)"
@@ -135,6 +135,15 @@ for d in $DATASETS; do
         while read -r _ ds B r s L q c; do
             B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
             echo "tree $ds $RES/${tag}tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10 B=$B r=$r s=$s L=$L q=$q c=$c"
+        done
+    fi
+    if has treeabl; then
+        # tree ablation (msmarco, scifact only); folder rule = tree_ablation_grid.sh treeabl_out_dir
+        tag=$( source ./slurm_common.sh >/dev/null 2>&1; tree_cuckoo_tag "$d" )
+        DATASET="$d" bash tree_ablation_grid.sh --list 2>/dev/null |
+        while read -r _ ds B r s L q c v; do
+            B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}
+            echo "treeabl $ds $RES/${tag}treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10 variant=$v B=$B r=$r s=$s L=$L q=$q c=$c"
         done
     fi
     if has tiptoe; then

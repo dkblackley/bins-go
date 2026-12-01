@@ -19,6 +19,10 @@
 #            run_tiptoe.slurm, or run_tiptoe_msmarco_v2.slurm for msmarco-v2*. Not in the default STAGES.
 #   coeus    Coeus baseline (quality + bytes, no server time) run_coeus.slurm               (after prep)
 #            Not in the default STAGES. Both skip configs that already have a metadata.json.
+#   tree-abl-db  tree ablation artifacts: random / k-means doc orders, BM25 postings  datasets/tree_artifacts.slurm
+#                with PREP_SCRIPT=datasets/prep_tree_ablation.sh                    (after tree-db). Not in the default STAGES.
+#   tree-abl     tree ablation grid (tree_ablation_grid.sh: msmarco, scifact)       run_tree_pir_old.slurm (after tree-abl-db)
+#                Not in the default STAGES:  STAGES="tree-abl" bash datasets/run_all.sh msmarco scifact
 #            SWEEP=legacy|oat|grid|all picks the tree grid (tree_sweep_grid.sh, default all). msmarco/scifact
 #            already have their data, so for them use STAGES="tree-db tree". Tree runs are split by estimated RAM:
 #            <=100 GB on the normal partition, 250/500/1000/1500 GB on bigmem, one job array per bucket.
@@ -124,7 +128,8 @@ if [[ "${SIMULATE:-0}" == 1 ]]; then
     # simulated runs then wait for them (afterok). prep_tree.sh skips the B/r/s shapes that already exist.
     has tree && ! has tree-db && STAGES+=" tree-db"
     has bins && ! has bins-index && STAGES+=" bins-index"
-    ONLY_IF_MISSING=" tree-db bins-index "
+    has tree-abl && ! has tree-abl-db && STAGES+=" tree-abl-db"
+    ONLY_IF_MISSING=" tree-db bins-index tree-abl-db "
 fi
 only_if_missing() { [[ "$ONLY_IF_MISSING" == *" $1 "* ]]; }
 # upstream_missing <file>: true if the file comes from prep/embed (which SIMULATE=1 never queues), not tree-db/bins-index
@@ -196,7 +201,7 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
 
 # submit_dataset <name> [extra dependency] ; sets EMBED_JOB to the job the dataset's embeddings come from
 submit_dataset() {
-    local d="$1" extra="${2:-}" prep="" embed="" treedb="" binsidx=""
+    local d="$1" extra="${2:-}" prep="" embed="" treedb="" binsidx="" abldb=""
     echo "== $d"
 
     # a msmarco-v2 subsample's "prep" copies the full set's embedding rows, so it's part of its embed stage too
@@ -260,6 +265,32 @@ submit_dataset() {
                  --partition="$(partition_for "$tg")" --mem="${tg}G" --time="$(slurm_time "$tm")" \
                  --job-name="treedb_$d$SFX" datasets/tree_artifacts.slurm)
         echo "  tree-db  $treedb (${tg}G ${tm}min, $tsrc)"
+    fi
+
+    if has tree-abl-db; then
+        local abl_n abl_miss
+        abl_n=$(DATASET="$d" bash tree_ablation_grid.sh --count 2>/dev/null | grep -oE '^[0-9]+' || echo 0)
+        abl_miss=$(DATASET="$d" bash tree_ablation_grid.sh --missing 2>/dev/null || true)
+        if (( abl_n == 0 )); then
+            echo "  tree-abl-db  $d is not in the tree ablation (tree_ablation_grid.sh), not queued"
+        elif only_if_missing tree-abl-db && [[ -z "$abl_miss" ]]; then
+            echo "  tree-abl-db  artifacts all there, not queued"
+        else
+            [[ -n "$abl_miss" ]] && echo "  tree-abl-db  queued because $abl_miss is missing"
+            # a postings pass per reordered order (like tree-db) + k-means + BM25 postings: sized from the treedb model,
+            # x3 time, at least 48 GB (k-means and the Stage 3 reorder hold msmarco's 8.8M x 192 float embeddings,
+            # ~6.8 GB, a few times); measured builds (usage method treeabldb) replace it
+            local aw="${WORKERS:-16}" ae ag am asrc
+            load_usage
+            ae=$(_estimate_resources treeabldb "$d" "W$aw" $(treedb_model "$d" "$aw" | awk '{ g = $1 < 48 ? 48 : $1; print g, $2 * 3 }'))
+            read -r ag am asrc <<< "$ae"
+            ag=$(mem_bucket "$ag"); [[ $ag == over ]] && ag=${MEM_BUCKETS##* }
+            am=$(time_bucket "$am")
+            abldb=$(submit "$treedb $embed" --export=ALL,DATASET="$d",WORKERS="$aw",PREP_SCRIPT=datasets/prep_tree_ablation.sh,USAGE_METHOD=treeabldb \
+                    --partition="$(partition_for "$ag")" --mem="${ag}G" --time="$(slurm_time "$am")" --cpus-per-task="$aw" \
+                    --job-name="treeabldb_$d$SFX" datasets/tree_artifacts.slurm)
+            echo "  tree-abl-db  $abldb (${ag}G ${am}min, $asrc)"
+        fi
     fi
 
     if has bins-index && { ! only_if_missing bins-index || [[ -n "$bidx_miss" ]]; }; then
@@ -327,6 +358,27 @@ submit_dataset() {
         fi
     fi
 
+    if has tree-abl; then
+        # the ablation grid (tree_ablation_grid.sh), planned and grouped like the tree; job names treeabl_<d>_...
+        local aplan="$LIST_DIR/treeabl_${d}.plan"
+        ( DATASET="$d" CHECK_INPUTS=$(inputs_pending "$prep $embed $treedb $abldb" && echo 0 || echo 1) \
+            bash tree_ablation_grid.sh --plan ) > "$aplan"
+        if [[ ! -s "$aplan" ]]; then
+            echo "  tree-abl $d is not in the tree ablation (tree_ablation_grid.sh), nothing to run"
+        else
+            awk '$(NF-1) !~ /^after:/' "$aplan" > "$aplan.first"
+            awk '$(NF-1) ~ /^after:/' "$aplan" > "$aplan.after"
+            submit_groups treeabl "$d" "$aplan.first" "$treedb $abldb" run_tree_pir_old.slurm run_tree_pir_old.slurm "treeabl_${d}"
+            local abl_build_jids="$GROUP_JIDS"
+            if [[ -s "$aplan.after" ]]; then
+                local aany="" j
+                for j in $abl_build_jids; do aany+=" any:$j"; done
+                echo "  treeabl  $(grep -c . "$aplan.after") configs of shapes being built now: sized as cache hits, after${aany:- (no build jobs submitted)}"
+                submit_groups treeabl "$d" "$aplan.after" "$treedb $abldb$aany" run_tree_pir_old.slurm run_tree_pir_old.slurm "treeabl_${d}_after"
+            fi
+        fi
+    fi
+
     if has tiptoe; then
         # chained stages (each afterok on the one before), so no task holds an allocation waiting on another's lock:
         #   small sets: kmeans (1 per DPC) -> db (1 per DB) -> run (1 per config, simulation only)
@@ -369,8 +421,8 @@ submit_dataset() {
     fi
 }
 
-[[ $# -gt 0 ]] || { sed -n 2,32p "$0"; exit 1; }
-needs_app() { has bins-index || has bins || has pacmann || has tree; }
+[[ $# -gt 0 ]] || { sed -n 2,37p "$0"; exit 1; }
+needs_app() { has bins-index || has bins || has pacmann || has tree || has tree-abl; }
 [[ -x ./pir_app || -n "${DRY_RUN:-}" ]] || ! needs_app || echo "WARNING: ./pir_app not found, run build.sh before the run jobs start" >&2
 
 for d in "$@"; do

@@ -54,6 +54,8 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 - **Tree grid**: `tree_sweep_grid.sh` (B r s L q c). `SWEEP=legacy|oat|grid|lowmrr|all`. `lowmrr` holds extra
   configs only for the fixed-MRR plots. `c` is clamped to `L*B/s`. `--count` / `--list` / `--mem` inspect it.
   `tree/SWEEP.md` explains it. MRR knobs: q > L > c, while B/r/s barely matter.
+- **Tree ablation** (reviewer item 4): `tree_ablation_grid.sh` (variants, sweep), stages `tree-abl-db` / `tree-abl`,
+  folders `treeabl_<variant>_...`, table `plotting/tree_ablation_table.py` (README 5.5b).
 - **PACMANN grid**: a `case` in `run_pacmann.slurm` (`PACMANN_GRID`, currently g3; old grids are kept so queued
   jobs can still be decoded).
 - **New dataset**: `GetDatasets` in `main.go` (only if the layout isn't generic), `baselines/common.py`

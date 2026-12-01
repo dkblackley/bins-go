@@ -31,8 +31,9 @@ sim_args() { [[ "${SIMULATE:-0}" == 1 ]] && echo "-simulate"; return 0; }   # ex
 # tree 1.0 / 1.0 since 2026-11-10: simulated dbpedia tree runs peaked up to 47 GB at a 42 GB (x0.9) estimate, and
 # at x0.5 time (30 min) 31 of 184 timed out, while successful ones took up to 27 min. The tree's hints are small, so
 # simulating saves little of either.
-declare -A SIM_MEM_BY_METHOD=([bins]="${SIM_MEM_FACTOR_BINS:-0.6}" [tree]="${SIM_MEM_FACTOR_TREE:-1.0}")
-declare -A SIM_TIME_BY_METHOD=([bins]="${SIM_TIME_FACTOR_BINS:-${SIM_TIME_FACTOR:-0.5}}" [tree]="${SIM_TIME_FACTOR_TREE:-1.0}")
+# treeabl (tree ablation, tree_ablation_grid.sh): its fallback is already the tree's simulated estimate, so 1.0 / 1.0.
+declare -A SIM_MEM_BY_METHOD=([bins]="${SIM_MEM_FACTOR_BINS:-0.6}" [tree]="${SIM_MEM_FACTOR_TREE:-1.0}" [treeabl]=1.0)
+declare -A SIM_TIME_BY_METHOD=([bins]="${SIM_TIME_FACTOR_BINS:-${SIM_TIME_FACTOR:-0.5}}" [tree]="${SIM_TIME_FACTOR_TREE:-1.0}" [treeabl]=1.0)
 
 # Simulated + low-RAM (SIMULATE=1 NORAM=1, run_sim_noram.sh): no hints, the PIR DB and embeddings on disk, so a run
 # needs a few GB and minutes. It gets its own model (bins_sim_noram_model, measured, not the real model x a factor),
@@ -123,7 +124,7 @@ record_usage() {
     # pir_app measured instead
     local anon; anon=$(noram_peak_kb "$(dirname "$tfile")")
     # the tree mmaps its Cuckoo cache and Stage 3 embeddings (2026-11-10): same story, use its heap peak
-    [[ -z "$anon" && $method == tree ]] && anon=$(meta_peak_kb "$(dirname "$tfile")" PeakAnonMB)
+    [[ -z "$anon" && ( $method == tree || $method == treeabl ) ]] && anon=$(meta_peak_kb "$(dirname "$tfile")" PeakAnonMB)
     [[ -n "$anon" ]] && kb=$anon
     [[ -n "$kb" && "$kb" -gt 0 ]] || { echo "record_usage: no peak RSS in $tfile, not recorded" >&2; return 0; }
     mkdir -p "$(dirname "$USAGE_FILE")"
@@ -178,7 +179,7 @@ record_failure() {
     # a tree or -noram bins run that timed out left its heap peak in peak_anon.txt (pir_app, PIR_PEAK_FILE): log that,
     # not the request (its RSS counts mmap'd pages), so a time-limit retry doesn't also ask for 1.2x more memory
     local pf; pf="$(dirname "$tfile")/peak_anon.txt"
-    if [[ -z "$oom" && ( $method == tree || $config == *_noram ) && -s "$pf" ]]; then
+    if [[ -z "$oom" && ( $method == tree || $method == treeabl || $config == *_noram ) && -s "$pf" ]]; then
         gb=$(awk '{ printf "%.2f", $1 / 1024 }' "$pf")
         echo "heap peak before the time limit: ${gb} GB (after $(awk '{print $2}' "$pf") s of pir_app)"
     elif [[ -n "$oom" && -s "$pf" ]]; then
@@ -355,7 +356,7 @@ tree_cuckoo_tag() {   # dataset -> "h3_lf0.88/" (results sub-folder) or nothing 
 # ------------------------------------------------------------------------------------------ queued configs
 # Which result folders a job in the queue (pending or running) will write, so datasets/run_all.sh and run_me.sh
 # don't submit them a second time and check_runs.sh can tell "queued" apart from "crashed".
-#   queued_dirs > file        one "folder<TAB>jobid_task" line per queued bins/tree/pacmann task, plus
+#   queued_dirs > file        one "folder<TAB>jobid_task" line per queued bins/tree/treeabl/pacmann task, plus
 #                             "?<TAB>method<TAB>dataset<TAB>jobid" for an array whose config list can't be found
 # A task of a run_all.sh array runs line ARRAY_OFFSET+task+1 of its CONFIG_LIST. Both come from logs/lists/submitted.tsv
 # (run_all.sh appends "jobid list offset" for every array it submits) or, for older arrays, from sacct's SubmitLine.
@@ -371,7 +372,7 @@ queued_dirs() {
     fi
     squeue -u "${USER:-$(id -un)}" -h -r -o '%F|%K|%j|%T' 2>/dev/null | while IFS='|' read -r jid task name _st; do
         m=${name%%_*}; d=${name#*_}; d=${d%%_*}
-        [[ $m == bins || $m == tree || $m == pacmann ]] || continue
+        [[ $m == bins || $m == tree || $m == treeabl || $m == pacmann ]] || continue
         # simulated jobs (name ends in _sim, see run_all.sh) write to results_simulated: only count the same kind
         if [[ $name == *_sim* ]]; then [[ "${SIMULATE:-0}" == 1 ]] || continue
         else [[ "${SIMULATE:-0}" != 1 ]] || continue; fi
@@ -413,7 +414,9 @@ queued_dirs() {
             if (f[5] ~ /^vb[0-9]+r[0-9]+i[0-9]+(m[0-9]+)?$/) { v = substr(f[5], 3); m = split(v, a, /[rim]/)
                 sfx = "_vb" a[1] "_vr" a[2] "_ib" a[3] (m > 3 ? "_mt" a[4] : "") }
             printf "%s/bins%s_%s_k%s_bs%s_dpb%s%s\t%s\n", res, t, f[1], f[2], f[3], f[4], sfx, $5
-        } else
+        } else if ($2 == "treeabl")   # tree ablation list: variant in field 9 (tree_ablation_grid.sh treeabl_out_dir)
+            printf "%s/%streeabl_%s_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10\t%s\n", res, ttag(f[1]), f[9], f[1], f[2], f[3], f[4], f[5], f[6], f[7], $5
+        else
             printf "%s/%stree_grid_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10\t%s\n", res, ttag(f[1]), f[1], f[2], f[3], f[4], f[5], f[6], f[7], $5
     }'
 }

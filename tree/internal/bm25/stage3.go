@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -546,8 +547,25 @@ func (sr *Stage3Reranker) Rerank(
 	goldDocIDs map[string]bool,
 	luceneIdx *LuceneIndex,
 ) ([]string, []float32, float32) {
+	docIDs, scores, mrr, _ := sr.RerankWith(hitSubBlocks, queryIdx, goldDocIDs, luceneIdx, nil)
+	return docIDs, scores, mrr
+}
+
+// RerankWith is Rerank with two additions for the tree ablation (-treeVariant):
+//   - scorer: if not nil, a candidate's final score is scorer(its internal doc ID) instead of the cosine similarity
+//     (bm25final). The embeddings are still fetched through the Stage 3 PIR, so the cost is the same as a cosine
+//     re-rank, and a candidate is scored only if its embedding came back, exactly as before.
+//   - pool: the external IDs of every candidate handed to the final ranking (the docs of hitSubBlocks that have an
+//     embedding), for the candidate-pool recall (metadata CandidateRecall).
+func (sr *Stage3Reranker) RerankWith(
+	hitSubBlocks []HitSubBlock,
+	queryIdx int,
+	goldDocIDs map[string]bool,
+	luceneIdx *LuceneIndex,
+	scorer func(internalID int) float64,
+) ([]string, []float32, float32, []string) {
 	if queryIdx < 0 || queryIdx >= len(sr.QueryEmbeddings) {
-		return nil, nil, 0
+		return nil, nil, 0, nil
 	}
 
 	queryEmb := sr.QueryEmbeddings[queryIdx]
@@ -564,19 +582,8 @@ func (sr *Stage3Reranker) Rerank(
 
 	for _, hit := range hitSubBlocks {
 		for bm25InternalID := hit.Start; bm25InternalID < hit.End; bm25InternalID++ {
-			// Convert BM25 internal ID to external ID
-			var externalID string
-			if luceneIdx != nil {
-				if extID, err := luceneIdx.ConvertInternalToExternalID(bm25InternalID); err == nil && extID != 0 {
-					externalID = fmt.Sprintf("%d", extID)
-				} else {
-					// Fallback: use internal ID as string
-					externalID = fmt.Sprintf("%d", bm25InternalID)
-				}
-			} else {
-				// No luceneIdx, use internal ID as-is
-				externalID = fmt.Sprintf("%d", bm25InternalID)
-			}
+			// Convert BM25 internal ID to external ID (falls back to the internal ID, see InternalToExternal)
+			externalID := InternalToExternal(luceneIdx, bm25InternalID)
 
 			// Look up embedding index for this external ID
 			if embIdx, ok := sr.DocIDReverseMap[externalID]; ok {
@@ -593,7 +600,11 @@ func (sr *Stage3Reranker) Rerank(
 	}
 
 	if len(candidates) == 0 {
-		return nil, nil, 0
+		return nil, nil, 0, nil
+	}
+	pool := make([]string, len(candidates))
+	for i, cand := range candidates {
+		pool[i] = cand.externalID
 	}
 
 	// Debug: check if gold doc is in candidate pool
@@ -647,7 +658,12 @@ func (sr *Stage3Reranker) Rerank(
 	for _, cand := range candidates {
 		embIdx := cand.embeddingIdx
 		if emb, ok := embeddings[embIdx]; ok {
-			score := CosineSimilarity(queryEmb, emb)
+			var score float32
+			if scorer != nil {
+				score = float32(scorer(cand.bm25InternalID))
+			} else {
+				score = CosineSimilarity(queryEmb, emb)
+			}
 			// Check for NaN
 			if math.IsNaN(float64(score)) {
 				fmt.Printf("WARNING: NaN score for external ID %s (emb idx %d)\n", cand.externalID, embIdx)
@@ -667,13 +683,19 @@ func (sr *Stage3Reranker) Rerank(
 		}
 	}
 
-	// Sort by score descending
-	for i := 0; i < len(scored); i++ {
-		for j := i + 1; j < len(scored); j++ {
-			if scored[j].score > scored[i].score {
-				scored[i], scored[j] = scored[j], scored[i]
+	// Sort by score descending. Up to exchangeSortMax candidates this is the original O(n^2) exchange sort, kept so
+	// every tree grid run (pools of at most c*s = 3200 docs) ranks ties exactly as before; bigger pools (the centroid
+	// ablation fetches up to 32768 docs per query) would take hours with it and use a stable sort instead.
+	if len(scored) <= exchangeSortMax {
+		for i := 0; i < len(scored); i++ {
+			for j := i + 1; j < len(scored); j++ {
+				if scored[j].score > scored[i].score {
+					scored[i], scored[j] = scored[j], scored[i]
+				}
 			}
 		}
+	} else {
+		sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
 	}
 
 	// Extract results
@@ -724,8 +746,11 @@ func (sr *Stage3Reranker) Rerank(
 		}
 	}
 
-	return docIDs, scores, mrr
+	return docIDs, scores, mrr, pool
 }
+
+// exchangeSortMax: see the sort in RerankWith.
+const exchangeSortMax = 4096
 
 // Close releases resources
 func (sr *Stage3Reranker) Close() error {

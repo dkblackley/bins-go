@@ -11,6 +11,9 @@
 #    grid count as finished. A dataset with a queued tree array whose configs can't be worked out keeps everything.
 #    msmarco_original/ (the collaborator's layout) is judged like msmarco. Other folders (scifact's ablation grid/,
 #    old task_*/) are left alone: clean_cuckoo_cache.sh handles those.
+#    The tree ablation (tree_ablation_grid.sh) counts too: a shape stays while a queued / running ablation config on the
+#    main doc order (clustered, bm25final) uses it (an unsubmitted one doesn't keep it: its first job rebuilds it). Its reordered variants' tables are in cuckoo_cache_abl/, never deleted here
+#    (rm -rf cuckoo_cache_abl/<dataset>_<order> by hand once the ablation is done).
 # 2. PACMANN graph files, /scratch/$USER/pac/<dataset>_corpus_embed_f32_<N>_192_<m>_neigh<m>_step<s>_k<k>{.ngt,
 #    _graph.npy}: pir_app never reads them back (it rebuilds the graph every run, Pacmann/private-search.go), so they
 #    are deleted unless a pending/running job covers that config. While any pacmann job of the dataset is running,
@@ -47,7 +50,7 @@ n_del=0 n_keep=0
 for ddir in cuckoo_cache/*/; do
     [[ -d "$ddir" ]] || continue
     cname=$(basename "$ddir"); d=${cname%_original}
-    if [[ -n "${QBLOCK["tree|$d"]:-}" ]]; then
+    if [[ -n "${QBLOCK["tree|$d"]:-}" || -n "${QBLOCK["treeabl|$d"]:-}" ]]; then
         echo "   cuckoo_cache/$cname: a queued tree array of $d has configs we can't map, all kept"
         n_keep=$((n_keep + $(ls -d "$ddir"*/shared 2>/dev/null | wc -l))); continue
     fi
@@ -64,6 +67,14 @@ for ddir in cuckoo_cache/*/; do
             todo[$key]=${todo[$key]:-0}
         fi
     done < <(DATASET="$d" SWEEP=all bash tree_sweep_grid.sh --list 2>/dev/null)
+    # tree ablation configs on the main doc order with Round 1 / 2 use the same tables
+    while read -r _ ds B r s L q c v; do
+        B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}
+        [[ $v == random* || $v == kmeans* || $v == *centroid ]] && continue
+        name="treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
+        key="B${B}_r${r}_s${s}"
+        [[ -n "${QNAME[$name]:-}" ]] && todo[$key]=$(( ${todo[$key]:-0} + 1 ))
+    done < <(DATASET="$d" bash tree_ablation_grid.sh --list 2>/dev/null)
     for sdir in "$ddir"*/; do
         sdir=${sdir%/}; shape=$(basename "$sdir")
         [[ -d "$sdir/shared" ]] || continue

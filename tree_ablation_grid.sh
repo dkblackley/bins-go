@@ -1,0 +1,195 @@
+#!/bin/bash
+# Tree ablation grid (PILLAR reviewer item 4): what each part of PILLAR-Tree adds, at equal WAN latency, on msmarco
+# and scifact. Sourced by run_tree_pir_old.slurm, datasets/run_all.sh (STAGES=tree-abl), datasets/prep_tree_ablation.sh,
+# check_runs.sh and clean_caches.sh; plotting/tree_ablation_table.py makes the LaTeX table from the results.
+#
+#   DATASET=msmarco bash tree_ablation_grid.sh --count|--list|--plan|--summary|--missing|--needs
+#   ABL_VARIANTS="clustered centroid" ...   only these variants (default: abl_variants below)
+#
+# Variants (pir_app -t tree -treeVariant <v>, tree/cmd/tree_main.go); a name is [order-]mode:
+#   clustered          the tree as in the main grid (tree_sweep_grid.sh), on the main grid's artifacts, i.e. the doc
+#                      order the main grid uses: scifact's is the collaborator's clustered order, msmarco's (generic
+#                      layout, data/msmarco_tree) is corpus order, NOT clustered
+#   random             the tree on artifacts rebuilt for a uniformly random doc order (tree/make_doc_order.py)
+#   kmeans             the tree on artifacts rebuilt for a two-level k-means doc order (msmarco only by default, since
+#                      its main-grid order is not clustered)
+#   bm25final          the clustered tree, same Round 1 / 2 / Stage 3 fetches, but the candidates are ranked by their
+#                      exact BM25 for the whole query instead of by cosine (tree/build_bm25_qterms.py)
+#   centroid           no Round 1 / 2 (no lexical bounds): the client keeps the centroid of every run of B consecutive
+#                      docs of the main order (B = the group size G here), picks the c nearest to the query, fetches
+#                      their c*B docs' embeddings through the Stage 3 PIR and ranks them by cosine
+#   kmeans-bm25final, kmeans-centroid   the same on the k-means order
+# Every run also writes CandidateRecall (recall of the pool before the final ranking) and CandidatePoolSize.
+#
+# Results: $RESULTS_DIR/treeabl_<variant>_<dataset>_b<B>_r<r>_s<s>_L<L>_q<q>_c<c>_k10 (centroid: r0 s=B L0 q0), a
+# prefix of their own so prune_results.sh / save_current_grid.sh / the main plots never touch them.
+# Artifacts: <data>/abl/<order>/ (doc_order.npy, index/docmap.bin, stage3_doc.npy, B*_r*_s*/, bm25/), built by
+# datasets/prep_tree_ablation.sh (STAGES=tree-abl-db). Reordered variants' Cuckoo tables: cuckoo_cache_abl/.
+#
+# The sweep spans the main grid's WAN range on the anchor shape, so each variant can be matched at a few WAN values:
+#   msmarco B32 r32 s8: per-query WAN ~0.31 s (q1 L1) .. 0.79 (q4 L400) .. 1.15 (q4 L800); q8 L800 ~1.5 s
+#   scifact B16 r8 s4:  0.25 .. 0.28 s (5 rounds x 50 ms dominate; bytes barely matter)
+#   centroid is 1 round (+ sub-batches on small corpora): pools P = c*G from 256 to 32768 docs (msmarco, up to
+#   ~1.3 s) and 16 to all 5183 docs (scifact).
+
+source "$(dirname "${BASH_SOURCE[0]}")/tree_sweep_grid.sh"
+
+ABL_DATASETS="msmarco scifact"
+abl_variants() {   # dataset -> the variants of its sweep
+    if [[ -n "${ABL_VARIANTS:-}" ]]; then echo "$ABL_VARIANTS"; return; fi
+    case $1 in
+        msmarco) echo "clustered random bm25final centroid kmeans kmeans-bm25final kmeans-centroid" ;;
+        scifact) echo "clustered random bm25final centroid" ;;
+    esac
+}
+abl_order() { case $1 in random*) echo random ;; kmeans*) echo kmeans ;; *) echo main ;; esac; }
+abl_mode() { case $1 in *bm25final) echo bm25final ;; *centroid) echo centroid ;; *) echo tree ;; esac; }
+
+VAR_ARR=()
+add_abl() {   # dataset B r s L q c max_q variant (tree modes: c clamped to L*B/s like add_cfg)
+    local d=$1 B=$2 r=$3 s=$4 L=$5 q=$6 c=$7 mq=$8 v=$9
+    if [[ $(abl_mode "$v") != centroid ]]; then
+        (( s >= 1 && B % s == 0 && L >= 1 && q >= 1 && c >= 1 )) || return 0
+        (( c > L * B / s )) && c=$(( L * B / s ))
+    fi
+    local key="$v|$d|$B|$r|$s|$L|$q|$c"
+    [[ -n "${_TREE_SEEN[$key]:-}" ]] && return 0
+    _TREE_SEEN[$key]=1
+    DATA_ARR+=("$d"); B_ARR+=("$B"); R_ARR+=("$r"); S_ARR+=("$s"); L_ARR+=("$L"); QWORDS_ARR+=("$q")
+    KCAND_ARR+=("$c"); MAX_Q_ARR+=("$mq"); VAR_ARR+=("$v")
+}
+
+build_treeabl_grid() {   # dataset
+    local d=$1 MQ shape tree_cfgs groups pools v
+    case $d in
+        msmarco)
+            MQ=6980; shape="32 32 8"
+            # q L c: q4 over L (the main grid's oat L line) is the spine, q2 / q6 / q8 fill the band around it
+            tree_cfgs="2 32 128  4 8 32  4 32 128  4 100 128  4 400 128  4 800 128  6 200 128  8 100 128  8 400 128  8 800 128"
+            groups="32 128 512"; pools="256 1024 4096 16384 32768" ;;
+        scifact)
+            MQ=300; shape="16 8 4"
+            tree_cfgs="1 1 1  2 2 4  4 3 4  4 5 8  4 10 8  8 20 8  8 20 20  8 20 80  8 160 20  24 20 20"
+            groups="4 16 64"; pools="16 64 256 1024 4096 5184" ;;   # 5184 >= 5183 docs: the whole corpus
+        *) return 0 ;;
+    esac
+    local B r s q L c G P cfg
+    read -r B r s <<< "$shape"
+    for v in $(abl_variants "$d"); do
+        if [[ $(abl_mode "$v") == centroid ]]; then
+            for G in $groups; do for P in $pools; do
+                (( P >= G )) || continue
+                add_abl "$d" "$G" 0 "$G" 0 0 $(( (P + G - 1) / G )) "$MQ" "$v"
+            done; done
+        else
+            cfg=($tree_cfgs)
+            for (( i = 0; i < ${#cfg[@]}; i += 3 )); do
+                add_abl "$d" "$B" "$r" "$s" "${cfg[i+1]}" "${cfg[i]}" "${cfg[i+2]}" "$MQ" "$v"
+            done
+        fi
+    done
+}
+
+treeabl_out_dir() {   # dataset B r s L q c variant -> results folder (same rule in queued_dirs, check_runs.sh, load_results.py)
+    echo "${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/$(tree_cuckoo_tag "$1")treeabl_${8}_${1}_b${2}_r${3}_s${4}_L${5}_q${6}_c${7}_k10"
+}
+
+# centroid runs: no Cuckoo tables, so the heap is the base (4 GB), ~250 B per doc of ID maps, the Stage 3 batch PIR's
+# padded last partition (1/16 of the embeddings) and the centroids. x1.2, at least 30 min (msmarco: ~8 GB).
+treeabl_centroid_gb() {   # dataset G -> GB
+    awk -v n="$(dataset_docs "$1")" -v g="$2" 'BEGIN { printf "%d\n", (4e9 + n * 250 + n * 768 / 16 + n / g * 768) * 1.2 / 1e9 + 1 }'
+}
+
+# One line per config: "d B r s L q c max_q variant GB minutes role:source missing" (missing = first missing input,
+# "-" if ready, or done / queued). Sized like tree_plan: the main grid's estimate of the same tree config (measured
+# runs, shape floor, model) is the fallback, x1.5 memory for a reordered variant (its own, larger tables); a treeabl
+# run measured before (usage method "treeabl") replaces it. Roles as in tree_plan, per variant's cache.
+treeabl_plan() {
+    load_usage; load_queued
+    [[ "${SIMULATE:-0}" == 1 ]] && load_real_usage
+    local i; declare -A miss=() ready=() builder=()
+    for i in "${!DATA_ARR[@]}"; do
+        local d=${DATA_ARR[$i]} B=${B_ARR[$i]} r=${R_ARR[$i]} s=${S_ARR[$i]} L=${L_ARR[$i]} q=${QWORDS_ARR[$i]}
+        local c=${KCAND_ARR[$i]} mq=${MAX_Q_ARR[$i]} v=${VAR_ARR[$i]}
+        local cfg="$d $B $r $s $L $q $c $mq $v" od; od=$(treeabl_out_dir "$d" "$B" "$r" "$s" "$L" "$q" "$c" "$v")
+        if [[ -z "${FORCE:-}" && -s "$od/metadata.json" ]]; then echo "$cfg 0 0 - done"; continue; fi
+        if is_queued treeabl "$d" "$od"; then echo "$cfg 0 0 - queued"; continue; fi
+        local mode order; mode=$(abl_mode "$v"); order=$(abl_order "$v")
+        local m="-" mk="$v|$d|$B|$r|$s"
+        if [[ "${CHECK_INPUTS:-1}" == 1 ]]; then
+            [[ -n "${miss[$mk]+x}" ]] || miss[$mk]=$(TREE_VARIANT="$v" tree_missing "$d" "$B" "$r" "$s")
+            m=${miss[$mk]:--}
+        fi
+        local key role fb_gb fb_min tkey
+        key="$(tree_config_key "$B" "$r" "$s" "$L" "$q" "$c" "$d")_abl$v"
+        if [[ $mode == centroid ]]; then
+            role=cached; fb_gb=$(treeabl_centroid_gb "$d" "$B"); fb_min=45
+        else
+            local shape="$order|$d|$B|$r|$s"
+            [[ -n "${ready[$shape]+x}" ]] || { TREE_VARIANT="$v" tree_cache_ready "$d" "$B" "$r" "$s" && ready[$shape]=1 || ready[$shape]=0; }
+            if (( ready[$shape] )); then role=cached
+            elif [[ -z "${builder[$shape]:-}" && $m == "-" ]]; then role=build; builder[$shape]=1
+            else role=after; fi
+            tkey=$(tree_config_key "$B" "$r" "$s" "$L" "$q" "$c" "$d")
+            if [[ $role == build ]]; then
+                tkey+="_build"; fb_gb=$(tree_builder_gb "$d" "$B" "$r" "$s"); fb_min=$(tree_builder_minutes "$d" "$B" "$r" "$s")
+            else
+                tkey+="_cached"; fb_gb=$(tree_cached_gb "$d" "$B" "$r" "$s"); fb_min=$(tree_cached_minutes "$d" "$B" "$r" "$s")
+            fi
+            read -r fb_gb fb_min _ <<< "$(estimate_resources tree "$d" "$tkey" "$fb_gb" "$fb_min")"
+            [[ $order != main ]] && fb_gb=$(awk -v g="$fb_gb" 'BEGIN { printf "%.1f", g * 1.5 }')
+        fi
+        key+="_$([[ $role == build ]] && echo build || echo cached)"
+        local est; est=$(sim_floor "$(estimate_resources treeabl "$d" "$key" "$fb_gb" "$fb_min")")
+        est=$(awk -v r="$role" '{ $3 = r ":" $3; print }' <<< "$est")
+        echo "$cfg $est $m"
+    done
+}
+
+# What datasets/prep_tree_ablation.sh has to build for the current arrays:
+#   "order <random|kmeans> <B> <r> <s>"   a reordered tree's artifact dir (tree modes), or "order <o> - - -" if only
+#                                         its docmap / Stage 3 are needed (a centroid-only use of the order)
+#   "bm25 <main|random|kmeans>"            postings for a bm25final variant in that order
+treeabl_needs() {
+    local i
+    for i in "${!DATA_ARR[@]}"; do
+        local v=${VAR_ARR[$i]} o; o=$(abl_order "$v")
+        [[ $(abl_mode "$v") == bm25final ]] && echo "bm25 $o"
+        [[ $o == main ]] && continue
+        if [[ $(abl_mode "$v") == centroid ]]; then echo "order $o - - -"
+        else echo "order $o ${B_ARR[$i]} ${R_ARR[$i]} ${S_ARR[$i]}"; fi
+    done | sort -u
+}
+
+# First missing ablation artifact (what tree-abl-db builds), nothing if all there. Inputs of the main grid
+# (tree-db) are not checked here: tree_missing reports those per config.
+treeabl_missing() {   # dataset
+    local d=$1 kind o B r s x f
+    while read -r kind o B r s; do
+        if [[ $kind == bm25 ]]; then
+            TREE_VARIANT="$o-bm25final" tree_paths "$d" 1 2 1
+            f=("$BM25_DIR/meta.json")
+        else
+            TREE_VARIANT="$o" tree_paths "$d" "${B/-/1}" "${r/-/2}" "${s/-/1}"
+            f=("$DOC_ORDER" "$INDEX/docmap.bin" "$DOC_EMBED" "$DOC_ID_MAP")
+            [[ $B != - ]] && f+=("$LAYOUT_PATH" "$VOCAB" "$STAGE1_DATA" "$STAGE1_IDMAP" "$STAGE2_DATA" "$STAGE2_IDMAP")
+        fi
+        for x in "${f[@]}"; do [[ -e "$x" ]] || { echo "$x"; return; }; done
+    done < <(treeabl_needs)
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    set -euo pipefail
+    DATASET="${DATASET:?set DATASET ($ABL_DATASETS)}"
+    build_treeabl_grid "$DATASET"
+    case "${1:---count}" in
+        --count)   echo "${#DATA_ARR[@]} ablation configs for $DATASET (variants: $(abl_variants "$DATASET"))" ;;
+        --list)    for i in "${!DATA_ARR[@]}"; do echo "$i ${DATA_ARR[$i]} B=${B_ARR[$i]} r=${R_ARR[$i]} s=${S_ARR[$i]} L=${L_ARR[$i]} q=${QWORDS_ARR[$i]} c=${KCAND_ARR[$i]} variant=${VAR_ARR[$i]}"; done ;;
+        --plan)    treeabl_plan ;;
+        --needs)   treeabl_needs ;;
+        --missing) treeabl_missing "$DATASET" ;;
+        --summary) treeabl_plan | awk '{ st = ($NF == "-") ? "ready" : ($NF == "done" || $NF == "queued" ? $NF : "missing"); n[$9 " " st]++ }
+                       END { for (k in n) print k, n[k] }' | sort ;;
+        *) echo "usage: DATASET=<d> $0 [--count|--list|--plan|--needs|--missing|--summary]" >&2; exit 1 ;;
+    esac
+fi

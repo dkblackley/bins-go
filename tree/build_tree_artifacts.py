@@ -22,6 +22,12 @@ Output (what run_tree_pir_old.slurm reads):
 
 Scores use min_dl = avgdl for every node (int(avgdl) for stage 1, round(avgdl) for stage 2), like the existing
 scripts do when no min_dl_map is given.
+
+Tree ablation (datasets/prep_tree_ablation.sh): --doc-order <doc_order.npy> (tree/make_doc_order.py) builds everything
+for the docs in that order instead of the index's: position j holds the index's internal doc ID order[j], so the leaf
+blocks are runs of B docs of the new order. Besides the Stage 1/2 DBs it writes <out>/index/docmap.bin and
+<out>/stage3_doc.npy(.ids) in the new order (from --stage3-embed / --stage3-ids / --stage3-block-perm, the base run's
+Stage 3 files); queries, qrels and query embeddings are the base run's, so they are not written.
 """
 import argparse
 import json
@@ -171,6 +177,8 @@ VERIFY_MAX_DF = 200_000
 def worker(args_tuple):
     out, index, terms_file, w, W, plan, cfg = args_tuple   # plan = {B: {r: [s, ...]}}
     rd = open_reader(index)
+    # --doc-order: internal doc ID -> its position in the new order
+    new_pos = np.load(cfg["new_pos"], mmap_mode="r") if cfg.get("new_pos") else None
     stream = None if cfg.get("pyserini_postings") else PostingsStream(rd)
     verified, peak_mb, peak_df = 0, rss_anon_mb(), 0
     N = cfg["N"]
@@ -209,6 +217,10 @@ def worker(args_tuple):
                 verified += 1
             if stream is not None and docs.size > 1 and np.any(docs[1:] <= docs[:-1]):
                 raise RuntimeError(f"worker {w}: postings of {term!r} are not in ascending docid order")
+            if new_pos is not None:   # renumber into the new order (group_max needs them ascending again)
+                docs = np.asarray(new_pos[docs], dtype=np.int64)
+                o = np.argsort(docs, kind="stable")
+                docs, tfs = docs[o], tfs[o]
             idf = math.log(1 + (N - len(docs) + 0.5) / (len(docs) + 0.5))
 
             for B, by_r in plan.items():
@@ -296,6 +308,57 @@ def write_stats(T, stats, t_start):
     print(f"build stats: {json.dumps(stats)}", flush=True)
 
 
+# ----------------------------------------------------------------------------------------------- --doc-order
+
+def write_reordered(args, T, idx, N, order):
+    """<T>/index/docmap.bin and <T>/stage3_doc.npy(.ids) for the docs in `order` (position j = internal ID order[j]).
+    Stage 3 finds a doc's embedding by external ID (the docmap entry; tree bm25.InternalToExternal), so the .ids are
+    the new docmap's IDs and row j is that doc's embedding from the base run's (maybe block-shuffled) file."""
+    src = args.docmap_src or f"{idx}/docmap.bin"
+    old = np.fromfile(src, dtype="<u8")
+    if len(old) != N:
+        sys.exit(f"{src} has {len(old):,} entries, the index {N:,} docs")
+    new = old[order]
+    os.makedirs(f"{T}/index", exist_ok=True)
+    new.astype("<u8").tofile(f"{T}/index/docmap.bin.tmp")
+    os.replace(f"{T}/index/docmap.bin.tmp", f"{T}/index/docmap.bin")
+    print(f"docmap: {T}/index/docmap.bin in the new order")
+
+    from numpy.lib.format import open_memmap
+    ids_path = args.stage3_ids or args.stage3_embed + ".ids"
+    with open(ids_path) as f:
+        pos = {l.rstrip("\n"): i for i, l in enumerate(f) if l.strip()}
+    Y = np.load(args.stage3_embed, mmap_mode="r")
+    logical = np.fromiter((pos.get(str(int(e)), -1) for e in new), dtype=np.int64, count=N)
+    del pos
+    missing = int((logical < 0).sum())
+    rows = logical.copy()
+    if args.stage3_block_perm:   # Stage3Reranker.physicalDocIndex
+        perm = np.asarray(json.load(open(args.stage3_block_perm)), dtype=np.int64)
+        per = (Y.shape[0] + len(perm) - 1) // len(perm)
+        ok = rows >= 0
+        rows[ok] = perm[rows[ok] // per] * per + rows[ok] % per
+    out = open_memmap(f"{T}/stage3_doc.npy.tmp.npy", mode="w+", dtype=Y.dtype, shape=(N, Y.shape[1]))
+    step = 1_000_000
+    for a in range(0, N, step):
+        r = rows[a:a + step]
+        ok = r >= 0
+        blk = np.zeros((len(r), Y.shape[1]), dtype=Y.dtype)
+        if ok.any():
+            i = r[ok]
+            o = np.argsort(i)
+            got = np.asarray(Y[i[o]])
+            tmp = np.empty_like(got)
+            tmp[o] = got
+            blk[ok] = tmp
+        out[a:a + step] = blk
+    del out
+    os.replace(f"{T}/stage3_doc.npy.tmp.npy", f"{T}/stage3_doc.npy")
+    with open(f"{T}/stage3_doc.npy.ids", "w") as f:
+        f.write("\n".join(str(int(e)) for e in new) + "\n")
+    print(f"stage3: {T}/stage3_doc.npy in the new order ({missing:,} docs had no embedding in {args.stage3_embed}: zeros)")
+
+
 # ----------------------------------------------------------------------------------------------- main
 
 def main():
@@ -319,6 +382,13 @@ def main():
     ap.add_argument("--scale", type=float, default=10.0)
     ap.add_argument("--skip-db", action="store_true", help="Only (re)write docmap/stage3/queries")
     ap.add_argument("--force", action="store_true", help="Rebuild combos whose files already exist")
+    ap.add_argument("--doc-order", default=None,
+                    help="tree ablation: build for the docs in this order (doc_order.npy from tree/make_doc_order.py) "
+                         "and also write <out>/index/docmap.bin and <out>/stage3_doc.npy(.ids) in it")
+    ap.add_argument("--docmap-src", default=None, help="--doc-order: the index's docmap.bin (default <index>/docmap.bin)")
+    ap.add_argument("--stage3-embed", default=None, help="--doc-order: the base run's Stage 3 doc embeddings")
+    ap.add_argument("--stage3-ids", default=None, help="--doc-order: their .ids (default <stage3-embed>.ids)")
+    ap.add_argument("--stage3-block-perm", default="", help="--doc-order: the base run's block permutation JSON, if any")
     ap.add_argument("--pyserini-postings", action="store_true",
                     help="Read postings with pyserini's get_postings_list (the original, ~10x the memory) instead of "
                          "streaming them from Lucene")
@@ -334,6 +404,22 @@ def main():
     N, avgdl = index_stats(rd)
     cfg = {"N": N, "avgdl": avgdl, "ia": int(avgdl), "iar": int(round(avgdl)),
            "k1": args.k1, "b": args.b, "scale": args.scale, "pyserini_postings": args.pyserini_postings}
+    order = None
+    if args.doc_order:
+        if args.db_only or args.skip_db:
+            ap.error("--doc-order writes its own docmap / Stage 3 and no queries: no --db-only / --skip-db")
+        if not args.stage3_embed:
+            ap.error("--doc-order needs --stage3-embed (the base run's Stage 3 doc embeddings)")
+        order = np.load(args.doc_order)
+        if len(order) != N or not np.array_equal(np.sort(order), np.arange(N)):
+            sys.exit(f"{args.doc_order} is not a permutation of the index's {N:,} docs")
+        new_pos = np.empty(N, dtype=np.int64)
+        new_pos[order] = np.arange(N, dtype=np.int64)
+        cfg["new_pos"] = f"{T}/_new_pos.npy"
+        np.save(cfg["new_pos"], new_pos)
+        del new_pos
+        stats["doc_order"] = os.path.abspath(args.doc_order)
+        print(f"--doc-order {args.doc_order}: building for the docs in that order")
     stats["N"] = N
     print(f"N={N:,} avgdl={avgdl:.2f} workers={args.workers}")
 
@@ -405,6 +491,12 @@ def main():
         shutil.rmtree(f"{T}/_parts", ignore_errors=True)
     if os.path.exists(terms_file):
         os.remove(terms_file)
+    if order is not None:
+        os.remove(cfg["new_pos"])
+        write_reordered(args, T, idx, N, order)
+        write_stats(T, stats, t_start)
+        print(f"--doc-order: queries / qrels / query embeddings are the base run's. Done: {T}")
+        return
     if args.db_only:
         write_stats(T, stats, t_start)
         print(f"--db-only: skipped docmap/stage3/queries. Done: {T}")

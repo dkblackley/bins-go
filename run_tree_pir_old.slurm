@@ -37,7 +37,9 @@ export GOMAXPROCS="${SLURM_CPUS_PER_TASK:-15}"   # Go threads = the CPUs slurm g
 #   (ARRAY_OFFSET=1000 shifts task ids for grids above MaxArraySize)
 # Configs whose metadata.json exists are skipped (FORCE=1 reruns), and so are configs with a missing input.
 # Every finished run appends its peak RSS and wall time to $USAGE_FILE (slurm_common.sh), which later estimates use.
-source "${ROOT_DIR}/tree_sweep_grid.sh"
+# Tree ablation (tree_ablation_grid.sh, run_all.sh STAGES=tree-abl): its CONFIG_LIST lines carry the variant after
+# max_q ("d B r s L q c max_q variant GB minutes ..."); the run then writes treeabl_<variant>_... with -treeVariant.
+source "${ROOT_DIR}/tree_ablation_grid.sh"   # also sources tree_sweep_grid.sh
 
 task_id=$(( ${SLURM_ARRAY_TASK_ID:-0} + ${ARRAY_OFFSET:-0} ))
 if [[ -n "${CONFIG_LIST:-}" ]]; then
@@ -46,7 +48,9 @@ if [[ -n "${CONFIG_LIST:-}" ]]; then
     fi
     line=$(sed -n "$(( task_id + 1 ))p" "$CONFIG_LIST")
     [[ -n "$line" ]] || { echo "task ${task_id} is past the end of $CONFIG_LIST, nothing to do"; exit 0; }
-    read -r dataset B_val r_val s_val L_val q_words_val k_cand_val max_q_val est_gb est_min _ <<< "$line"
+    read -r dataset B_val r_val s_val L_val q_words_val k_cand_val max_q_val f9 f10 f11 f12 _ <<< "$line"
+    if [[ -n "${f12:-}" ]]; then variant=$f9; est_gb=$f10; est_min=$f11   # ablation list: variant in field 9
+    else variant=""; est_gb=$f9; est_min=$f10; fi
     SWEEP="list"
 else
     DATASET="${DATASET:?set DATASET (see tree_sweep_grid.sh)}"
@@ -61,9 +65,12 @@ else
     fi
     dataset=${DATA_ARR[$task_id]}; L_val=${L_ARR[$task_id]}; k_cand_val=${KCAND_ARR[$task_id]}
     q_words_val=${QWORDS_ARR[$task_id]}; B_val=${B_ARR[$task_id]}; r_val=${R_ARR[$task_id]}
-    s_val=${S_ARR[$task_id]}; max_q_val=${MAX_Q_ARR[$task_id]}; est_gb="?"; est_min="?"
+    s_val=${S_ARR[$task_id]}; max_q_val=${MAX_Q_ARR[$task_id]}; est_gb="?"; est_min="?"; variant=""
 fi
 embed_val=192
+export TREE_VARIANT="$variant"   # tree_paths / tree_missing / tree_cache_* pick the variant's artifacts and cache
+mode=$(abl_mode "$variant")      # tree, bm25final or centroid
+USAGE_METHOD=$([[ -n "$variant" ]] && echo treeabl || echo tree)
 
 BINARY="${ROOT_DIR}/pir_app"
 # Non-default Cuckoo settings (TREE_CUCKOO_HASHES=3 TREE_CUCKOO_LF=0.88 roughly halves the Stage 1/2 tables, worth it
@@ -74,6 +81,7 @@ CUCKOO_TAG=""
 [[ "$CUCKOO_HASHES" != 2 || "$CUCKOO_LF" != 0.4 ]] && CUCKOO_TAG="h${CUCKOO_HASHES}_lf${CUCKOO_LF}/"
 # _c<k_candidates> is part of the name now that k_candidates is swept (load_results.py reads it)
 OUT_DIR="${RESULTS_DIR:-/scratch/$USER/results}/${CUCKOO_TAG}tree_grid_${dataset}_b${B_val}_r${r_val}_s${s_val}_L${L_val}_q${q_words_val}_c${k_cand_val}_k10"
+[[ -n "$variant" ]] && OUT_DIR=$(treeabl_out_dir "$dataset" "$B_val" "$r_val" "$s_val" "$L_val" "$q_words_val" "$k_cand_val" "$variant")
 if [[ -s "${OUT_DIR}/metadata.json" && -z "${FORCE:-}" ]]; then
     echo "Already done: ${OUT_DIR} (set FORCE=1 to rerun)"; exit 0
 fi
@@ -91,9 +99,13 @@ tree_paths "$dataset" "$B_val" "$r_val" "$s_val"
 # to a temp file and renamed, the build is deterministic, and a stale cache (artifacts rebuilt) is detected and
 # rebuilt. It used to be one folder per task, never reused (3.8 TB by 2026-11-10).
 CACHE_DIR=$(tree_cache_dir "$dataset" "$B_val" "$r_val" "$s_val")
-mkdir -p "$CACHE_DIR"
-CACHE_ARGS="--cuckoo-cache-dir ${CACHE_DIR}"
-CACHE_HIT=0; tree_cache_ready "$dataset" "$B_val" "$r_val" "$s_val" && CACHE_HIT=1
+if [[ $mode == centroid ]]; then   # no Round 1 / 2, so no Cuckoo tables
+    CACHE_ARGS=""; CACHE_HIT=1; CACHE_DIR="(none: centroid ablation, no Stage 1/2 tables)"
+else
+    mkdir -p "$CACHE_DIR"
+    CACHE_ARGS="--cuckoo-cache-dir ${CACHE_DIR}"
+    CACHE_HIT=0; tree_cache_ready "$dataset" "$B_val" "$r_val" "$s_val" && CACHE_HIT=1
+fi
 tree_paths "$dataset" "$B_val" "$r_val" "$s_val"   # tree_cache_* ran it in subshells; the run below needs its paths
 mkdir -p "$OUT_DIR"
 
@@ -106,6 +118,7 @@ echo "s Value:       $s_val"
 echo "L Value:       $L_val"
 echo "k_candidates:  $k_cand_val"
 echo "Query Words:   $q_words_val"
+[[ -n "$variant" ]] && echo "Ablation:      $variant (mode $mode, doc order $ABL_ORDER)"
 echo "Estimate:      ${est_gb} GB, ${est_min} min (requested: ${SLURM_MEM_PER_NODE:-?} MB)"
 echo "Output Dir:    $OUT_DIR"
 echo "Cuckoo cache:  $CACHE_DIR ($( (( CACHE_HIT )) && echo "ready: tables are mmap'd" || echo "not ready: this run builds the tables"))"
@@ -158,24 +171,26 @@ PIR_PEAK_FILE="${OUT_DIR}/peak_anon.txt" bash "${ROOT_DIR}/measure_run.sh" "${OU
     --block-permutation "$BLOCK_PERMS" \
     --pir-threads "${SLURM_CPUS_PER_TASK:-15}" \
     $(sim_args) \
+    ${variant:+-treeVariant "$variant"} \
+    $([[ $mode == bm25final ]] && echo "-bm25-dir $BM25_DIR") \
     $CACHE_ARGS > "$LOG_FILE" 2>&1 &
 run_pid=$!
-CFG_KEY=$(tree_config_key "$B_val" "$r_val" "$s_val" "$L_val" "$q_words_val" "$k_cand_val" "$dataset")$( (( CACHE_HIT )) && echo _cached || echo _build)
+CFG_KEY=$(tree_config_key "$B_val" "$r_val" "$s_val" "$L_val" "$q_words_val" "$k_cand_val" "$dataset")${variant:+_abl$variant}$( (( CACHE_HIT )) && echo _cached || echo _build)
 # time limit (SIGTERM 120 s before it, see --signal) or OOM: log it so the next estimate for this config is bigger
-trap 'kill -TERM "$run_pid" 2>/dev/null; record_failure tree "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" 143 "$SECONDS" timeout; exit 143' TERM
+trap 'kill -TERM "$run_pid" 2>/dev/null; record_failure "$USAGE_METHOD" "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" 143 "$SECONDS" timeout; exit 143' TERM
 rc=0
 wait "$run_pid" || rc=$?
 if (( rc != 0 )); then
     echo "pir_app failed with exit code $rc, see $LOG_FILE"
-    record_failure tree "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" "$rc" "$SECONDS" || true
+    record_failure "$USAGE_METHOD" "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" "$rc" "$SECONDS" || true
     exit "$rc"
 fi
 
 elapsed_time=$SECONDS
 echo "Time elapsed: $elapsed_time seconds"
 # every table of this shape is now in the cache: later configs of the shape are sized as cache hits
-tree_mark_cache_ready "$dataset" "$B_val" "$r_val" "$s_val" || true
-record_usage tree "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" "$elapsed_time" || true
+[[ $mode == centroid ]] || tree_mark_cache_ready "$dataset" "$B_val" "$r_val" "$s_val" || true
+record_usage "$USAGE_METHOD" "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" "$elapsed_time" || true
 echo "Execution finished."
 
 # Copy SLURM logs into the output directory for reference

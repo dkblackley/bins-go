@@ -280,7 +280,12 @@ tree_config_key() {   # B r s L q c [dataset] -> config name used in the usage l
 }
 
 # Paths for one config. Sets DB_SIZE INDEX QUERIES QRELS VOCAB LAYOUT_PATH STAGE1_DATA STAGE1_IDMAP STAGE2_DATA
-# STAGE2_IDMAP DOC_EMBED DOC_ID_MAP QUERY_EMBED BLOCK_PERMS CACHE_SUBDIR (relative to the repo root / DATASET_DIR).
+# STAGE2_IDMAP DOC_EMBED DOC_ID_MAP QUERY_EMBED BLOCK_PERMS CACHE_SUBDIR CACHE_ROOT (relative to the repo root /
+# DATASET_DIR).
+# Tree ablation (tree_ablation_grid.sh): with TREE_VARIANT set, also ABL_ROOT (<data>/abl), ABL_ORDER (main, random or
+# kmeans), BM25_DIR, DOC_ORDER and BASE_INDEX / BASE_DOC_EMBED / BASE_DOC_ID_MAP / BASE_BLOCK_PERMS (the normal run's
+# files, which datasets/prep_tree_ablation.sh reorders). A reordered variant (random*, kmeans*) reads the artifacts in
+# $ABL_ROOT/<order>/ and keeps its Cuckoo tables in cuckoo_cache_abl/ (clean_caches.sh never deletes those).
 tree_paths() {   # dataset B r s
     local d=$1 shape="B$2_r$3_s$4" root="${ROOT_DIR:-$PWD}" art
     local layout="$d"
@@ -291,6 +296,7 @@ tree_paths() {   # dataset B r s
         INDEX="$root/data/msmarco_reordered"; QUERIES="$root/data/queries.dev.small.tsv"; QRELS="$root/data/qrels.dev.small.tsv"
         DOC_EMBED="$root/data/stage3_doc_aligned_shuffle.npy"; DOC_ID_MAP="$root/data/stage3_doc_aligned.npy.ids"
         QUERY_EMBED="$root/data/stage3_query.npy"; BLOCK_PERMS="data/block_permutations.json"
+        ABL_ROOT="$root/data/msmarco/abl"
         CACHE_SUBDIR="msmarco_original/$shape" ;;   # not "msmarco/": the generic layout's tables differ
     scifact)
         DB_SIZE=5183; local dr="$root/data/scifact"; art="$dr/pir/$shape"
@@ -298,6 +304,7 @@ tree_paths() {   # dataset B r s
         DOC_EMBED="$dr/clustered/stage3_e5_pca192_doc_embeddings.npy"
         DOC_ID_MAP="$dr/clustered/stage3_e5_pca192_doc_embeddings.npy.ids"
         QUERY_EMBED="$dr/stage3_e5_pca192_query_embeddings.npy"; BLOCK_PERMS="$dr/block_permutations.json"
+        ABL_ROOT="$dr/abl"
         CACHE_SUBDIR="scifact/$shape" ;;
     *)  # layout written by datasets/prep_tree.sh
         DB_SIZE=$(dataset_docs "$d"); local dr="$root/data/${d}_tree"; art="$dr/$shape"
@@ -305,8 +312,19 @@ tree_paths() {   # dataset B r s
         DOC_EMBED="$dr/stage3_doc.npy"; DOC_ID_MAP="$dr/stage3_doc.npy.ids"
         # rows follow queries.jsonl order; tree_main matches them to the analyzed queries by ID
         QUERY_EMBED="${DATASET_DIR:-../../datasets}/$d/${d}_query_embed_f32.npy"; BLOCK_PERMS=""
+        ABL_ROOT="$dr/abl"
         CACHE_SUBDIR="$d/$shape" ;;
     esac
+    CACHE_ROOT="${root}/cuckoo_cache"
+    BASE_INDEX="$INDEX"; BASE_DOC_EMBED="$DOC_EMBED"; BASE_DOC_ID_MAP="$DOC_ID_MAP"; BASE_BLOCK_PERMS="$BLOCK_PERMS"
+    ABL_ORDER=main
+    case "${TREE_VARIANT:-}" in random*) ABL_ORDER=random ;; kmeans*) ABL_ORDER=kmeans ;; esac
+    BM25_DIR="$ABL_ROOT/$ABL_ORDER/bm25"; DOC_ORDER="$ABL_ROOT/$ABL_ORDER/doc_order.npy"
+    if [[ $ABL_ORDER != main ]]; then
+        art="$ABL_ROOT/$ABL_ORDER/$shape"; INDEX="$ABL_ROOT/$ABL_ORDER/index"   # INDEX: only its docmap.bin is read
+        DOC_EMBED="$ABL_ROOT/$ABL_ORDER/stage3_doc.npy"; DOC_ID_MAP="$DOC_EMBED.ids"; BLOCK_PERMS=""
+        CACHE_ROOT="${root}/cuckoo_cache_abl"; CACHE_SUBDIR="${CACHE_SUBDIR%%/*}_$ABL_ORDER/$shape"
+    fi
     LAYOUT_PATH="$art/layout.json"; VOCAB="$art/stage1_vocab.json"
     STAGE1_DATA="$art/stage1_data.bin"; STAGE1_IDMAP="$art/stage1_idmap.bin"
     STAGE2_DATA="$art/stage2/data.bin"; STAGE2_IDMAP="$art/stage2/idmap.bin"
@@ -315,7 +333,7 @@ tree_paths() {   # dataset B r s
 # ---- shared Cuckoo cache (one per dataset + shape, see run_tree_pir_old.slurm)
 tree_cache_dir() {   # dataset B r s -> the shape's shared Cuckoo cache folder
     tree_paths "$@"
-    echo "${ROOT_DIR:-$PWD}/cuckoo_cache/${CACHE_SUBDIR}/shared"
+    echo "${CACHE_ROOT}/${CACHE_SUBDIR}/shared"
 }
 tree_cache_marker() {   # dataset B r s -> marker file written once every table of the shape is cached
     local h lf; read -r h lf <<< "$(tree_cuckoo "$1")"
@@ -335,10 +353,15 @@ tree_cache_ready() {
 
 tree_missing() {   # dataset B r s -> the first missing input file, or nothing if the config can run
     tree_paths "$@"
-    local f
+    local f files
     # tree_main reads the analysed queries from the queries path with .tsv -> .analyzed.json (tree_main.go)
-    for f in "$INDEX" "$QUERIES" "${QUERIES/.tsv/.analyzed.json}" "$QRELS" "$DOC_EMBED" "$DOC_ID_MAP" "$QUERY_EMBED" "$LAYOUT_PATH" "$VOCAB" \
-             "$STAGE1_DATA" "$STAGE1_IDMAP" "$STAGE2_DATA" "$STAGE2_IDMAP"; do
+    files=("$INDEX" "$QUERIES" "${QUERIES/.tsv/.analyzed.json}" "$QRELS" "$DOC_EMBED" "$DOC_ID_MAP" "$QUERY_EMBED")
+    case "${TREE_VARIANT:-}" in
+        *centroid) files+=("$INDEX/docmap.bin") ;;   # the centroid ablation has no Round 1 / 2
+        *) files+=("$LAYOUT_PATH" "$VOCAB" "$STAGE1_DATA" "$STAGE1_IDMAP" "$STAGE2_DATA" "$STAGE2_IDMAP") ;;
+    esac
+    [[ "${TREE_VARIANT:-}" == *bm25final ]] && files+=("$BM25_DIR/meta.json")
+    for f in "${files[@]}"; do
         [[ -e "$f" ]] || { echo "$f"; return; }
     done
     # an empty query list counts as missing (msmarco's was written empty on 2026-11-10: every run answered 0 queries),

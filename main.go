@@ -255,6 +255,12 @@ func main() {
 	cuckooMaxKicks := flag.Int("cuckoo-max-kicks", 1000, "Maximum displacement steps per Cuckoo insertion")
 	cuckooBuildAttempts := flag.Int("cuckoo-build-attempts", 8, "Maximum full-table Cuckoo rehash attempts")
 	cuckooCacheDir := flag.String("cuckoo-cache-dir", "", "Optional directory for persistent physical Cuckoo tables")
+	// tree ablation (reviewer item 4, tree_ablation_grid.sh)
+	treeVariant := flag.String("treeVariant", "", "tree ablation: clustered|random|kmeans (tree as usual, the order only changes the artifacts passed in) | "+
+		"bm25final (same fetches, final ranking by exact BM25 of the full query, needs -bm25-dir) | "+
+		"centroid (no Round 1/2: Stage 3 PIR of the k_candidates groups of B consecutive docs nearest to the query) | "+
+		"kmeans-bm25final | kmeans-centroid. Empty = the normal tree")
+	bm25Dir := flag.String("bm25-dir", "", "tree -treeVariant *bm25final: folder written by tree/build_bm25_qterms.py for this run's doc order")
 
 	// Flags for the Tiptoe baseline (needs a build with -tags tiptoe)
 	tiptoeDir := flag.String("tiptoe-dir", "", "Tiptoe corpus dir made by baselines/tiptoe/preprocess_tiptoe.py")
@@ -419,6 +425,8 @@ func main() {
 			CuckooMaxKicks:      *cuckooMaxKicks,
 			CuckooBuildAttempts: *cuckooBuildAttempts,
 			CuckooCacheDir:      *cuckooCacheDir,
+			TreeVariant:         *treeVariant,
+			BM25Dir:             *bm25Dir,
 
 			TiptoeDir:        *tiptoeDir,
 			TiptoeEmbHintMB:  *tiptoeEmbHint,
@@ -610,6 +618,19 @@ func main() {
 		TextBM25Metrics(answers, reRanked, &config)
 	} else {
 		reRanked = CosineReRank(answers, &config)
+		// a method whose final ranking is not cosine (tree -treeVariant bm25final): MRR / Recall are its own top k,
+		// not that list re-sorted by cosine (kept as MRRCosineTopK)
+		if o, ok := PIRImplemented.(interface{ KeepOwnRanking() bool }); ok && o.KeepOwnRanking() {
+			config.Metadata["MRRCosineTopK"] = config.Metadata["MRR"]
+			config.Metadata["RecallCosineTopK"] = config.Metadata["Recall"]
+			config.Metadata["MRR"] = config.Metadata["MRRPreReRank"]
+			config.Metadata["Recall"] = config.Metadata["RecallPreReRank"]
+			reRanked = answers
+		}
+	}
+	// recall of the candidate pool handed to the final ranking (tree): same qrels and calcRecall as Recall
+	if p, ok := PIRImplemented.(interface{ CandidatePools() map[string][]string }); ok {
+		candidateRecall(p.CandidatePools(), &config)
 	}
 	end = time.Now()
 
@@ -973,6 +994,22 @@ func calcMRR(results map[string][]string, qrels map[string]map[string]int) float
 	}
 
 	return sumMRR / float64(queryCount)
+}
+
+// candidateRecall writes CandidateRecall: calcRecall over each query's candidate pool, against the qrels Recall
+// uses. pools[qid] may hold only the pool's relevant docs (the tree keeps just those, see PIRTree.CandidatePools):
+// calcRecall only counts relevant docs, so that gives the same value as the whole pool.
+func candidateRecall(pools map[string][]string, config *globals.Args) {
+	if pools == nil {
+		return
+	}
+	qrels, err := bins.LoadQrels(config.DatasetMeta.Qrels)
+	if err != nil {
+		logrus.Errorf("CandidateRecall: can't load qrels %s: %v", config.DatasetMeta.Qrels, err)
+		return
+	}
+	config.Metadata["CandidateRecall"] = fmt.Sprintf("%.4f", calcRecall(pools, qrels))
+	logrus.Infof("CandidateRecall (recall of the pool before the final ranking): %s", config.Metadata["CandidateRecall"])
 }
 
 func calcRecall(results map[string][]string, qrels map[string]map[string]int) float64 {

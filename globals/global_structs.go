@@ -17,12 +17,12 @@ type Args struct {
 	DBSize            uint
 	BinSize           uint
 	DocsPerBin        uint
-	IDBatch           uint // bins vec0: batch size of the ID DB (0 = 24)
-	VecBatch          uint // bins vec0: batch size of each embedding-DB round (0 = automatic)
-	VecRounds         uint // bins vec0: embedding-DB rounds per query (0 = automatic)
-	MaxTerms          uint // bins vec0/vec1: keep only the first MaxTerms analysed query terms (0 = all)
+	IDBatch           uint   // bins vec0: batch size of the ID DB (0 = 24)
+	VecBatch          uint   // bins vec0: batch size of each embedding-DB round (0 = automatic)
+	VecRounds         uint   // bins vec0: embedding-DB rounds per query (0 = automatic)
+	MaxTerms          uint   // bins vec0/vec1: keep only the first MaxTerms analysed query terms (0 = all)
 	VecOrder          string // bins vec0: candidate order for the embedding DB: "bin" (term by term) or "rr" (round robin)
-	VecPrune          bool // bins vec0: leave docs that are in no bin out of the embedding DB
+	VecPrune          bool   // bins vec0: leave docs that are in no bin out of the embedding DB
 	Threshold         uint
 	DChoice           uint
 	Save              bool
@@ -120,6 +120,13 @@ type BinsConf struct {
 	CuckooMaxKicks      int
 	CuckooBuildAttempts int
 	CuckooCacheDir      string
+
+	// Tree ablation (tree_ablation_grid.sh): which variant this run is (clustered, random, kmeans, bm25final,
+	// centroid, kmeans-bm25final, kmeans-centroid; "" = the normal tree). The doc order variants only change the
+	// artifact paths; bm25final and centroid also change the search (tree/cmd/tree_main.go). BM25Dir holds the
+	// query-term postings bm25final ranks with (tree/build_bm25_qterms.py).
+	TreeVariant string
+	BM25Dir     string
 
 	// Tiptoe baseline (-t tiptoe, build with -tags tiptoe)
 	TiptoeDir        string // output of baselines/tiptoe/preprocess_tiptoe.py

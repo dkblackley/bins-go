@@ -468,6 +468,33 @@ COEUS_DATASETS="scifact msmarco nq" sbatch --array=0-<N-1> run_coeus.slurm
 
 Load one tag with `RESULTS_DIR=<root>/<tag> python plotting/main.py`.
 
+### 5.5b Tree ablation (reviewer item 4): `tree_ablation_grid.sh`
+
+What each part of PILLAR-Tree adds, at equal WAN, on msmarco and scifact. `pir_app -t tree -treeVariant <v>`, where
+a variant name is `[order-]mode`:
+
+| variant | what |
+|---|---|
+| `clustered` | the tree on the main grid's artifacts. scifact: the collaborator's clustered order. **msmarco: the main grid uses the generic layout (`data/msmarco_tree`), i.e. corpus order, not clustered** |
+| `kmeans` | the tree on a two-level k-means doc order (`tree/make_doc_order.py`), msmarco only |
+| `random` | the tree on a random doc order |
+| `bm25final`, `kmeans-bm25final` | same fetches, candidates ranked by exact BM25 of the full query (`-bm25-dir`, postings from `tree/build_bm25_qterms.py`) |
+| `centroid`, `kmeans-centroid` | no Round 1/2: the client keeps the centroid of each run of G consecutive docs, Stage 3 PIR of the c nearest groups, cosine |
+
+Every tree run now also writes `CandidateRecall` (recall of the pool before the final ranking, same qrels and
+`calcRecall` as `Recall`) and `CandidatePoolSize`. Pipeline:
+
+```bash
+STAGES="tree-abl-db tree-abl" bash run_sim_noram.sh msmarco scifact   # DRY_RUN=1 first
+DATASET=msmarco bash tree_ablation_grid.sh --count|--list|--summary|--needs|--missing
+python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol msmarco=0.05]
+```
+
+`tree-abl-db` (`datasets/prep_tree_ablation.sh` via `tree_artifacts.slurm`) writes `<data>/abl/<order>/`
+(`doc_order.npy`, `index/docmap.bin`, `stage3_doc.npy(.ids)`, `B*_r*_s*/`, `bm25/`). Cuckoo tables of the
+reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`, which `clean_caches.sh` never deletes: remove it by
+hand when the ablation is done. `check_runs.sh` knows the method as `treeabl` (or `tree-abl`).
+
 ### 5.6 Old scripts
 
 `run_tree.slurm` (pre-pir-old tree), `big_bins.slurm`, `run_test.sh` (random-docs "test" method) and the
@@ -548,6 +575,7 @@ or `run_scifact_local.sh`.
 | bins | `bins_vec1_<ds>_k<K>_bs<binSize>_dpb<docsPerBin>`, `bins_vec0_...`, **[PR #8]** `bins_text_...` |
 | pacmann | `pacmann_<ds>_k<K>_steps<S>_neighb<M>` |
 | tree | `tree_grid_<ds>_b<B>_r<r>_s<s>_L<L>_q<q>_c<k_candidates>_k10` (non-default Cuckoo: under `h3_lf0.88/`) |
+| tree ablation (5.5b) | `treeabl_<variant>_<ds>_b<B>_r<r>_s<s>_L<L>_q<q>_c<c>_k10` (centroid: `b<G>_r0_s<G>_L0_q0_c<groups>`); not in the main plots, read by `load_tree_ablation()` |
 | tiptoe | `tiptoe_<ds>_c<clusters>_m<multi-assign>_b<bundle>_h<hint MB>_k<K>[_fp8\|_fp1]` |
 | coeus | `coeus_<ds>_k<K>_f<features>_tf<raw\|log>` |
 

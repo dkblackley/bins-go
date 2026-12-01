@@ -48,6 +48,53 @@ type PIRTree struct {
 	round2Total    time.Duration
 	round3Total    time.Duration
 	retrievalTotal time.Duration
+
+	// tree ablation (-treeVariant, see treeMode)
+	variant       string
+	mode          string                    // modeTree, modeBM25Final or modeCentroid
+	centroids     *bm25.CentroidIndex       // modeCentroid
+	qtermBM25     *bm25.QTermBM25           // modeBM25Final
+	relevant      map[string]map[string]int // main.go's qrels (bins.LoadQrels), for the candidate-pool recall
+	pools         map[string][]string       // qid -> the relevant docs of its candidate pool
+	poolDocs      int64                     // candidate pool sizes, summed over queries
+	poolQueries   int
+	centroidTotal time.Duration // client-side centroid search (modeCentroid), not PIR
+}
+
+const (
+	modeTree      = "tree"
+	modeBM25Final = "bm25final"
+	modeCentroid  = "centroid"
+)
+
+// treeMode splits a -treeVariant name into [order-][mode]: the order (clustered, random, kmeans) only says which
+// artifacts the slurm script passed in, the mode (bm25final, centroid; default the normal tree) what the search does.
+func treeMode(variant string) (string, error) {
+	if variant == "" {
+		return modeTree, nil
+	}
+	order, mode := "", modeTree
+	parts := strings.Split(variant, "-")
+	if len(parts) > 2 {
+		return "", fmt.Errorf("-treeVariant %q: want [clustered|random|kmeans][-bm25final|-centroid]", variant)
+	}
+	for _, p := range parts {
+		switch p {
+		case "clustered", "random", "kmeans":
+			if order != "" || mode != modeTree {
+				return "", fmt.Errorf("-treeVariant %q: the order goes first, once", variant)
+			}
+			order = p
+		case modeBM25Final, modeCentroid:
+			if mode != modeTree {
+				return "", fmt.Errorf("-treeVariant %q: one mode only", variant)
+			}
+			mode = p
+		default:
+			return "", fmt.Errorf("-treeVariant %q: unknown part %q (orders clustered|random|kmeans, modes bm25final|centroid)", variant, p)
+		}
+	}
+	return mode, nil
 }
 
 type AnalyzedQuery struct {
@@ -85,12 +132,15 @@ func (P *PIRTree) Preprocess() {
 	}
 
 	var err error
-	P.stage1DB, err = bm25.NewStage1PIRDBWithCuckoo(bc.Stage1DataBin, bc.Stage1IdmapBin, bc.Vocab, bc.R, P.enablePIR, P.batchSize, cuckooConfig)
-	if err != nil {
-		logrus.Fatalf("Error loading Stage1 database: %v", err)
+	// the centroid ablation has no Round 1 / 2, so no Stage 1 / 2 tables (their bytes and rounds stay out of the totals)
+	if P.mode != modeCentroid {
+		P.stage1DB, err = bm25.NewStage1PIRDBWithCuckoo(bc.Stage1DataBin, bc.Stage1IdmapBin, bc.Vocab, bc.R, P.enablePIR, P.batchSize, cuckooConfig)
+		if err != nil {
+			logrus.Fatalf("Error loading Stage1 database: %v", err)
+		}
 	}
 
-	if !bc.SkipStage2 && bc.LoadStage2Hits == "" {
+	if P.mode != modeCentroid && !bc.SkipStage2 && bc.LoadStage2Hits == "" {
 		P.stage2DB, err = bm25.NewStage2PrecomputedWithCuckoo(bc.Stage2DataBin, bc.Stage2IdmapBin, bc.Vocab, bc.B, bc.S, bc.Scale, P.enablePIR, P.batchSize, cuckooConfig)
 		if err != nil {
 			logrus.Fatalf("Error loading Stage2 database: %v", err)
@@ -107,6 +157,23 @@ func (P *PIRTree) Preprocess() {
 		}
 	} else {
 		logrus.Warnf("Stage3 disabled (need doc-embed, doc-id-map and query-embed); returning raw Stage2 sub-blocks")
+	}
+
+	if P.mode == modeCentroid {
+		if P.stage3 == nil {
+			logrus.Fatalf("-treeVariant %s needs Stage 3 (doc-embed, doc-id-map, query-embed)", P.variant)
+		}
+		n := len(P.stage3.DocIDMap)
+		if P.luceneIdx != nil {
+			n = P.luceneIdx.GetStats().NumDocs
+		}
+		start := time.Now()
+		P.centroids, err = bm25.BuildCentroids(P.stage3, P.luceneIdx, n, bc.B, bm25.PIRThreads)
+		if err != nil {
+			logrus.Fatalf("centroids: %v", err)
+		}
+		logrus.Infof("centroid ablation: %d centroids of %d consecutive docs (%d docs, %d without an embedding), %.1f MB on the client, built in %s",
+			P.centroids.Groups, bc.B, n, P.centroids.Missing, P.centroids.StorageMB(), time.Since(start))
 	}
 }
 
@@ -155,15 +222,19 @@ func (P *PIRTree) FilterQIDs(qids []string) []string {
 
 func (P *PIRTree) GetMetaData() map[string]string {
 	meta := make(map[string]string)
-	if P.stage1DB == nil {
+	if P.stage1DB == nil && P.stage3 == nil {
 		return meta
 	}
 
-	stages := []struct {
+	var stages []struct {
 		name    string
 		metrics map[string]float64
-	}{
-		{"Stage1", P.stage1DB.GetMetrics()},
+	}
+	if P.stage1DB != nil {
+		stages = append(stages, struct {
+			name    string
+			metrics map[string]float64
+		}{"Stage1", P.stage1DB.GetMetrics()})
 	}
 	if P.stage2DB != nil {
 		stages = append(stages, struct {
@@ -218,10 +289,38 @@ func (P *PIRTree) GetMetaData() map[string]string {
 	meta["pir_query_budget"] = ff(pianopir.QueryBudgetScale)
 	meta["Stage3BatchSize"] = strconv.FormatUint(P.stage3BatchSize(), 10)
 	meta["Stage3SplitQueries"] = strconv.FormatInt(bm25.Stage3SplitQueries(), 10) // queries whose Stage3 request needed >1 sub-batch (small corpora)
-	meta["stage1_level_databases"] = strconv.Itoa(len(P.stage1DB.Levels))
-	meta["physical_cuckoo"] = strconv.FormatBool(len(P.stage1DB.Levels) > 0)
-	meta["cuckoo_hash_functions"] = "2"
-	if len(P.stage1DB.Levels) > 0 && P.stage1DB.Levels[0] != nil {
+	if P.variant != "" {
+		meta["TreeVariant"] = P.variant
+		meta["TreeMode"] = P.mode
+	}
+	meta["FinalRanker"] = "cosine"
+	if P.mode == modeBM25Final {
+		meta["FinalRanker"] = "bm25"
+		meta["BM25QueryTerms"] = strconv.Itoa(P.qtermBM25.Terms())
+	}
+	if P.poolQueries > 0 {
+		meta["CandidatePoolSize"] = ff(float64(P.poolDocs) / float64(P.poolQueries))
+	}
+	if P.centroids != nil {
+		// the client keeps the centroids: part of its storage, next to the Stage 3 PIR hints
+		meta["CentroidGroups"] = strconv.Itoa(P.centroids.Groups)
+		meta["CentroidGroupSize"] = strconv.Itoa(P.centroids.G)
+		meta["CentroidMissingDocs"] = strconv.Itoa(P.centroids.Missing)
+		meta["CentroidStorageMB"] = ff(P.centroids.StorageMB())
+		meta["PIRClientStorageMB"] = ff(totals["ClientStorageMB"])
+		meta["ClientStorageMB"] = ff(totals["ClientStorageMB"] + P.centroids.StorageMB())
+		if P.queryCount > 0 {
+			meta["centroid_search_avg_seconds"] = ff(P.centroidTotal.Seconds() / float64(P.queryCount))
+		}
+	}
+	if P.stage1DB == nil {
+		meta["stage1_level_databases"] = "0"
+	} else {
+		meta["stage1_level_databases"] = strconv.Itoa(len(P.stage1DB.Levels))
+		meta["physical_cuckoo"] = strconv.FormatBool(len(P.stage1DB.Levels) > 0)
+		meta["cuckoo_hash_functions"] = "2"
+	}
+	if P.stage1DB != nil && len(P.stage1DB.Levels) > 0 && P.stage1DB.Levels[0] != nil {
 		t := P.stage1DB.Levels[0].Table
 		meta["cuckoo_hash_functions"] = strconv.Itoa(max(t.Hashes, 2))
 		meta["cuckoo_key_bytes"] = strconv.Itoa(t.KeyBytes)
@@ -270,43 +369,68 @@ func (P *PIRTree) DoSearch(QID string, k int) (globals.Decodable, error) {
 	}
 	bc := P.config.BinsConf
 
+	fullTerms := query.Terms // bm25final ranks by the whole query: the client has it, only the PIR rounds pad/cut it to q
 	query.Terms, query.OriginalLength = normalizeQueryTerms(query.Terms, bc.QueryWords)
 	logrus.Debugf("Query %s terms (%d real): %v", QID, query.OriginalLength, query.Terms)
 
+	qIdx := -1
+	if P.stage3 != nil {
+		if i, ok := P.queryEmbIdx[query.ID]; ok {
+			qIdx = i
+		}
+	}
+
 	retrievalStarted := time.Now()
 
-	start := time.Now()
-	leafNodes := bm25.Round1BeamPrecomputed(P.layout, query.Terms, bc.L, P.stage1DB)
-	P.round1Total += time.Since(start)
-
+	var start time.Time
 	var hitSubs []bm25.HitSubBlock
-	if P.loadedHits != nil {
-		hitSubs = P.loadedHits[query.ID]
-	} else if P.stage2DB != nil {
+	if P.mode == modeCentroid {
+		// no Round 1 / 2: the k_candidates groups whose centroids are nearest to the query, searched locally
 		start = time.Now()
-		hitSubs = bm25.Round2BMWPrecomputed(P.layout, leafNodes, query.Terms, bc.S, bc.KCandidates, P.stage2DB)
-		P.round2Total += time.Since(start)
-		if P.savedHits != nil {
-			P.savedHits[query.ID] = hitSubs
+		if qIdx >= 0 {
+			hitSubs = P.centroids.TopGroups(P.stage3.QueryEmbeddings[qIdx], bc.KCandidates, bm25.PIRThreads)
+		}
+		P.centroidTotal += time.Since(start)
+	} else {
+		start = time.Now()
+		leafNodes := bm25.Round1BeamPrecomputed(P.layout, query.Terms, bc.L, P.stage1DB)
+		P.round1Total += time.Since(start)
+		if P.loadedHits != nil {
+			hitSubs = P.loadedHits[query.ID]
+		} else if P.stage2DB != nil {
+			start = time.Now()
+			hitSubs = bm25.Round2BMWPrecomputed(P.layout, leafNodes, query.Terms, bc.S, bc.KCandidates, P.stage2DB)
+			P.round2Total += time.Since(start)
+			if P.savedHits != nil {
+				P.savedHits[query.ID] = hitSubs
+			}
 		}
 	}
 
 	var ranked []string
 	if P.stage3 != nil {
-		qIdx, ok := P.queryEmbIdx[query.ID]
-		if !ok {
-			qIdx = -1
-		}
 		var gold map[string]bool
 		if P.qrelsMap != nil {
 			gold = P.qrelsMap[query.ID]
 		}
+		var scorer func(int) float64
+		if P.mode == modeBM25Final {
+			scorer = func(doc int) float64 { return P.qtermBM25.Score(doc, fullTerms) }
+		}
 		start = time.Now()
-		docIDs, _, mrr := P.stage3.Rerank(hitSubs, qIdx, gold, P.luceneIdx)
+		docIDs, _, mrr, pool := P.stage3.RerankWith(hitSubs, qIdx, gold, P.luceneIdx, scorer)
 		P.round3Total += time.Since(start)
+		P.recordPool(query.ID, pool)
 		logrus.Debugf("Stage3 Rerank: Query %s MRR@10=%.4f, candidates=%d", query.ID, mrr, len(docIDs))
 		ranked = docIDs[:min(k, len(docIDs))]
 	} else {
+		var pool []string
+		for _, hit := range hitSubs {
+			for docID := hit.Start; docID < hit.End; docID++ {
+				pool = append(pool, bm25.InternalToExternal(P.luceneIdx, docID))
+			}
+		}
+		P.recordPool(query.ID, pool)
 		for _, hit := range hitSubs {
 			for docID := hit.Start; docID < hit.End; docID++ {
 				if P.luceneIdx != nil {
@@ -324,6 +448,37 @@ func (P *PIRTree) DoSearch(QID string, k int) (globals.Decodable, error) {
 	P.queryCount++
 	return results{docIDs: ranked}, nil
 }
+
+// recordPool keeps a query's candidate-pool size and, when main.go's qrels are loaded, the pool's relevant docs.
+func (P *PIRTree) recordPool(qid string, pool []string) {
+	P.poolDocs += int64(len(pool))
+	P.poolQueries++
+	if P.relevant == nil {
+		return
+	}
+	rel := P.relevant[qid]
+	hits := []string{}
+	seen := map[string]bool{}
+	for _, d := range pool {
+		if _, ok := rel[d]; ok && !seen[d] {
+			seen[d] = true
+			hits = append(hits, d)
+		}
+	}
+	P.pools[qid] = hits
+}
+
+// CandidatePools: qid -> the relevant docs among the candidates handed to the final ranking (main.go turns it into
+// CandidateRecall with the same qrels and calcRecall as Recall). nil if the qrels could not be loaded.
+func (P *PIRTree) CandidatePools() map[string][]string {
+	if P.relevant == nil {
+		return nil
+	}
+	return P.pools
+}
+
+// KeepOwnRanking: bm25final's top k is already final, main.go must not re-sort it by cosine for MRR / Recall.
+func (P *PIRTree) KeepOwnRanking() bool { return P.mode == modeBM25Final }
 
 // Runtree loads the light-weight stuff (layout, docmap, queries, qrels). The
 // heavy PIR/Cuckoo setup happens in Preprocess().
@@ -356,9 +511,17 @@ func Runtree(config *globals.Args) *PIRTree {
 		config:    *config,
 		enablePIR: bc.Precompute && !bc.DisablePIR,
 		batchSize: uint64(bc.PIRBatchSize),
+		variant:   bc.TreeVariant,
+		pools:     make(map[string][]string),
 	}
 
 	var err error
+	if P.mode, err = treeMode(bc.TreeVariant); err != nil {
+		logrus.Fatalf("%v", err)
+	}
+	if P.variant != "" {
+		logrus.Infof("tree ablation: variant %s (mode %s)", P.variant, P.mode)
+	}
 	if bc.Precompute {
 		P.layout, err = loadLayout(bc.LayoutPath)
 		if err != nil {
@@ -394,6 +557,36 @@ func Runtree(config *globals.Args) *PIRTree {
 
 	if bc.Qrels != "" {
 		P.qrelsMap = loadQrels(bc.Qrels)
+	}
+	// main.go's qrels (the ones Recall is computed against), for CandidateRecall
+	if rel, err := bins.LoadQrels(config.DatasetMeta.Qrels); err != nil {
+		logrus.Warnf("can't load %s (%v): no CandidateRecall", config.DatasetMeta.Qrels, err)
+	} else {
+		P.relevant = rel
+	}
+
+	if P.mode == modeBM25Final {
+		if bc.BM25Dir == "" {
+			logrus.Fatalf("-treeVariant %s needs -bm25-dir (tree/build_bm25_qterms.py)", P.variant)
+		}
+		P.qtermBM25, err = bm25.LoadQTermBM25(bc.BM25Dir, bc.K1, bc.BParam)
+		if err != nil {
+			logrus.Fatalf("bm25final: %v", err)
+		}
+		if P.luceneIdx != nil && P.luceneIdx.GetStats().NumDocs != P.qtermBM25.N {
+			logrus.Fatalf("bm25final: %s has %d docs, the docmap %d: built for another doc order?", bc.BM25Dir,
+				P.qtermBM25.N, P.luceneIdx.GetStats().NumDocs)
+		}
+		missing := 0
+		for _, q := range P.analyzedQueries {
+			for _, t := range q.Terms {
+				if !P.qtermBM25.Has(t) {
+					missing++
+				}
+			}
+		}
+		logrus.Infof("bm25final: postings of %d query terms from %s (N=%d avgdl=%.2f k1=%g b=%g); %d query term occurrences have none (not in the index)",
+			P.qtermBM25.Terms(), bc.BM25Dir, P.qtermBM25.N, P.qtermBM25.AvgDL, bc.K1, bc.BParam, missing)
 	}
 
 	if bc.LoadStage2Hits != "" {
