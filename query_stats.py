@@ -197,6 +197,9 @@ def main():
                         'sidecar': set(args.sidecar_datasets)}) for p, m, d in folders(args.roots, args.datasets)]
     print(f'{len(tasks)} run folders under {", ".join(args.roots)}; qrels from {DATASETS_ROOT}; ranks from '
           f'{args.ranks_dir}', flush=True)
+    for d in sorted({t[2] for t in tasks}):
+        print(f'  {d}: BM25-rank buckets ' + ('yes' if ranks(d, args.ranks_dir) else
+              f'no ({args.ranks_dir}/{d}_bm25_gold_rank.tsv not there)'), flush=True)
     if args.dry_run:
         return
     status = defaultdict(int)

@@ -15,7 +15,8 @@
 # baselines_out/<dataset>_bm25_gold_rank.tsv exist) written into every k10 run's metadata.json, plus
 # query_scores.json for SciFact. Then only metadata.json + query_scores.json need syncing for reviewer_tables.py.
 #
-#   sbatch run_query_stats.slurm
+#   bash submit_query_stats.sh                     # waits for the PB_* (ranks) and any queued QueryStats jobs first
+#   sbatch run_query_stats.slurm                   # right away
 #   QS_ARGS="--datasets msmarco scifact --force" sbatch run_query_stats.slurm
 #
 # BM25-rank buckets (Table 6) first need the ranks, one job per dataset (adds -dump-ranks to the usual baselines run):
