@@ -29,6 +29,13 @@ Recall@k for:
 
 Metrics match main.go: averaged over every query in the query file that has
 at least one relevant doc in qrels; a query with no results scores 0.
+
+--dump-ranks also writes, per dataset, the per-query inputs of the lexical-overlap
+table (plotting/reviewer_tables.py, Table 6):
+
+    <out>/<dataset>_bm25_gold_rank.tsv   qid, BM25 rank of the first relevant doc
+                                         (0 = not in the BM25 top --depth), depth
+    <out>/<dataset>_dense_run.json       {qid: exact-dense top max(--k) doc ids}
 """
 
 import argparse
@@ -341,6 +348,20 @@ def run_dataset(args, name):
     dense = {qid: [(doc_ids[j], float(s)) for j, s in zip(idx[i], scores[i])] for i, qid in enumerate(qids)}
     log.info("%s: dense search took %.1fs", name, time.time() - t)
 
+    if args.dump_ranks:
+        os.makedirs(args.out, exist_ok=True)
+        path = os.path.join(args.out, f'{name}_bm25_gold_rank.tsv')
+        with open(path, 'w') as f:
+            f.write('qid\tbm25_rank\tdepth\n')
+            for q in qids:
+                rank = next((i + 1 for i, (d, _) in enumerate(bm25[q]) if d in qrels[q]), 0)
+                f.write(f'{q}\t{rank}\t{len(bm25[q])}\n')
+        log.info("wrote %s", path)
+        path = os.path.join(args.out, f'{name}_dense_run.json')
+        with open(path, 'w') as f:
+            json.dump({q: [d for d, _ in dense[q][:max(args.k)]] for q in qids}, f)
+        log.info("wrote %s", path)
+
     def cosine_fn(qi):
         """docids -> exact cosine with query qi (-1 for a doc with no embedding)."""
         qv = q_vecs[qi]
@@ -420,6 +441,8 @@ def main():
     ap.add_argument('--qids-file', help='only score these query IDs (one per line), e.g. the tree subset')
     ap.add_argument('--max-queries', type=int, help='only the first N queries of the file')
     ap.add_argument('--out', default='baselines', help='output folder for the JSONs')
+    ap.add_argument('--dump-ranks', action='store_true',
+                    help="also write <dataset>_bm25_gold_rank.tsv and <dataset>_dense_run.json (reviewer_tables.py)")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s %(levelname)s %(message)s')
