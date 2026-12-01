@@ -22,12 +22,12 @@ import plot_dataset_costs
 import plot_fixed_mrr
 import plot_fixed_storage
 import plot_fixed_recall
-import plot_metric_vs_latency
 import plot_bins_client_storage
 import plot_bins_client_storage_split
 import plot_pareto_grid
 import plot_pareto_single
 import plot_pareto_sweep
+import plot_pareto_vs_latency
 import plot_tree_stages
 import plot_rebuttal_bars
 
@@ -38,6 +38,7 @@ if __name__ == '__main__':
     # every run (the fixed-MRR plots/tables want as many MRR@10 values as possible, e.g. the tree's SWEEP=lowmrr
     # extras), and the current grid only (plotting/current_grid.txt) for everything else; ONLY_CURRENT_GRID=0 makes
     # the two the same
+    g.INCLUDE_TEXT_BINS = False
     all_data = load_results.load_results(g.RESULTS_DIR, only_grid=False)
     nested_data = load_results.current_grid_only(all_data) if g.ONLY_CURRENT_GRID else all_data
 
@@ -46,12 +47,9 @@ if __name__ == '__main__':
     # This is the one for the main results.
 
     # ============================================== MAIN PAPER ==============================================
-    # plot_pareto_vs_latency.make_plots(nested_data)    # quality vs latency, per dataset
-
-    plot_pareto_sweep.make_plots(all_data, score='mrr')
-    # plot_pareto_sweep.make_plots(all_data, score='recall')
-
-    # plot_fixed_storage.make_plots(nested_data)
+    # plot_pareto_vs_latency.make_plots(nested_data)
+    # plot_pareto_sweep.make_plots(all_data, score='mrr')
+    plot_fixed_storage.make_plots(nested_data)
 
     # ================================================ APPENDIX ==============================================
     # plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset
@@ -65,6 +63,7 @@ if __name__ == '__main__':
     # plot_fixed_mrr.make_plots(all_data)
     # plot_fixed_recall.make_plots(all_data)
     # plot_fixed_fraction.make_plots(all_data)
+    # plot_pareto_sweep.make_plots(all_data, score='recall')
 
     # =================================================== ABLATION =============================================
 

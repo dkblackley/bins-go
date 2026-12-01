@@ -78,7 +78,7 @@ INCLUDE_VEC0_SWEEP = os.environ.get('INCLUDE_VEC0_SWEEP', '1') != '0'
 INCLUDE_MAXTERMS = os.environ.get('INCLUDE_MAXTERMS', '0') == '1'
 # the -text mode PILLAR-Bin runs (bins_text_*: compressed doc text in one DB, client BM25 re-rank, loaded as vec=2):
 # False skips them in load_results.py, True loads them as more 'bins' configs
-INCLUDE_TEXT_BINS = True
+INCLUDE_TEXT_BINS = False
 # Methods left out of every client-storage comparison: their client_storage_mb is set to NaN at load time (the reported
 # value stays in client_storage_mb_reported), so any plot or table with client storage on an axis skips them and every
 # other metric keeps them. Tiptoe (centroids only: 0.001-17 MB; it downloads a 35-42 MB token per query instead) and
@@ -126,7 +126,7 @@ EMBED_DB_MB = {
 # compared with its refreshes against one without; 'keep' keeps them online-only (and logs how many).
 # Tiptoe: INCLUDE_PREPROC=1 also adds its per-query token's WAN / LAN (TiptoeOffline*Time); the token's bytes are
 # always in its comm_kb. Coeus has no offline phase.
-INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '0') == '1'
+INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '1') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
 FIGURE_DIR = os.path.join(_HERE, 'figures')
 WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only the PDFs land in FIGURE_DIR,

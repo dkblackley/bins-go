@@ -22,6 +22,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import matplotlib.ticker as ticker
 from matplotlib.lines import Line2D
+from matplotlib.transforms import ScaledTranslation
 
 import frozen_values as fv
 import globals as g
@@ -57,12 +58,22 @@ def sweep(cfg, per_method, targets, dataset, rows):
             for t in targets:
                 cands = cfg.candidates(runs, t, dataset)
                 out[y_key][m].append((t, cands, cfg.pick(cands, y_key) if cands else None))
+            if hasattr(cfg, 'filter_picks'):   # optional: hide some picks from the plot (they stay in the table)
+                out[y_key][m] = cfg.filter_picks(out[y_key][m], dataset, m)
     return out
 
 
 # ======================================================================
 # AXES AND STYLE
 # ======================================================================
+
+def time_fmt(s_from=0.1, dp=2):
+    """Tick formatter for an axis in seconds: below s_from as before (e.g. 51ms), from s_from up in seconds at dp
+    decimals (0.123 -> 0.12s). Use as AXES[...]['fmt']."""
+    def f(v, _p=None):
+        return f'{v:.{dp}f}s' if abs(v) >= s_from - 1e-12 else pdc.unit_label(v, 'seconds', 's')
+    return f
+
 
 def axis_spec(cfg, key, dataset):
     spec = {**pdc.AXIS_FALLBACK, **cfg.AXES.get(key, {}), **cfg.AXES.get((dataset, key), {}), 'key': key}
@@ -113,7 +124,8 @@ def winners(cfg, sw, y_key):
     out = {}
     targets = [row[0] for row in next(iter(sw.values()))]   # every method's rows share the same targets
     for i, t in enumerate(targets):
-        picks = {m: rows[i][2] for m, rows in sw.items() if rows[i][2] is not None}
+        picks = {m: rows[i][2] for m, rows in sw.items()
+                 if rows[i][2] is not None and not rows[i][2].get('_hidden')}   # hidden picks can't win
         out[t] = {max(picks, key=lambda m: rank(picks[m]))} if len(picks) > 1 else set()
     return out
 
@@ -128,6 +140,11 @@ def draw_panel(ax, cfg, sw, y_key, off, pos):
     won = winners(cfg, sw, y_key)
     for m, rows in sw.items():
         dx = off[m]
+
+        def px(t, p, _dx=dx):   # where a pick is drawn: its target, or wherever cfg.point_x puts it (e.g. its own score)
+            x = cfg.point_x(t, p) if hasattr(cfg, 'point_x') and p is not None else None
+            return pos(x) if x is not None else pos(t) + _dx
+
         if cfg.POINTS == 'fade':   # every other matching config, faint (off by default)
             fx, fy = [], []
             for t, cands, pick in rows:
@@ -140,19 +157,20 @@ def draw_panel(ax, cfg, sw, y_key, off, pos):
                         color=g.METHOD_COLORS[m], markeredgewidth=0, alpha=cfg.FADE_ALPHA,
                         zorder=method_z(cfg, m, cfg.Z_FADED))
                 ys += fy
-        picked = [(t, p) for t, _, p in rows if p is not None]
+        picked = [(t, p) for t, _, p in rows if p is not None and not p.get('_hidden')]
         if cfg.LINES and len(picked) > 1:
             if cfg.LINE_ACROSS_GAPS:
-                lx, ly = [pos(t) + dx for t, _ in picked], [p[y_key] for _, p in picked]
+                pts = sorted((px(t, p), p[y_key]) for t, p in picked)   # sorted: with point_x, x need not follow t
+                lx, ly = [x for x, _ in pts], [y for _, y in pts]
             else:   # NaN breaks the line where a method has no config at a target
-                lx = [pos(t) + dx for t, _, _ in rows]
-                ly = [p[y_key] if p is not None else math.nan for _, _, p in rows]
+                lx = [px(t, p) for t, _, p in rows]
+                ly = [p[y_key] if p is not None and not p.get('_hidden') else math.nan for _, _, p in rows]
             ax.plot(lx, ly, color=g.METHOD_COLORS[m], linewidth=cfg.LINE_WIDTH, linestyle=cfg.LINE_STYLE,
                     alpha=cfg.LINE_ALPHA, zorder=method_z(cfg, m, cfg.Z_LINES))
         for flag in (False, True):
             sel = [(t, p) for t, p in picked if (m in won[t]) == flag]
             if sel:
-                ax.plot([pos(t) + dx for t, _ in sel], [p[y_key] for _, p in sel], **style(cfg, m, flag))
+                ax.plot([px(t, p) for t, p in sel], [p[y_key] for _, p in sel], **style(cfg, m, flag))
         ys += [p[y_key] for _, p in picked]
         if cfg.LOG_POINTS:
             for t, cands, p in rows:
@@ -260,7 +278,8 @@ def figure(nested_data, cfg, datasets, rows, name):
             if cfg.X_TICK_ROTATION:
                 ax.tick_params(axis='x', labelrotation=cfg.X_TICK_ROTATION)
             if kk == 0 and cfg.PANEL_TITLE:
-                ax.set_title(cfg.PANEL_TITLE.format(dataset=g.DATASET_LABELS.get(d, d)), fontsize=cfg.TITLE_SIZE)
+                label = getattr(cfg, 'PANEL_LABELS', {}).get(d) or g.DATASET_LABELS.get(d, d)
+                ax.set_title(cfg.PANEL_TITLE.format(dataset=label), fontsize=cfg.TITLE_SIZE)
 
     bottom = {j: max(i for i, c in cell if c == j) for _, j in cell}
     for (i, j), (d, y_key) in cell.items():
@@ -271,11 +290,15 @@ def figure(nested_data, cfg, datasets, rows, name):
         snap_y_ticks(ax, cfg, spec, vals, y_log)
         if hasattr(cfg, 'decorate_panel'):   # optional per-panel extras (plot_pareto_sweep: the dense line)
             cfg.decorate_panel(ax, d, y_key)
-        if cfg.X_LABEL and (i == bottom[j] or (cfg.X_LABEL_EVERY_ROW and i % n_keys == n_keys - 1)):
+        shared_x = getattr(cfg, 'X_LABEL_SHARED', False)   # one x label centred under the whole figure instead
+        if cfg.X_LABEL and not shared_x and (i == bottom[j] or (cfg.X_LABEL_EVERY_ROW and i % n_keys == n_keys - 1)):
             ax.set_xlabel(cfg.X_LABEL, fontsize=cfg.X_LABEL_SIZE)
         if cfg.Y_LABEL_EVERY_COL or j == 0:
             text = ax.set_ylabel(spec['label'] + (cfg.LOG_SUFFIX if y_log else ''), fontsize=cfg.Y_LABEL_SIZE)
-            text.set_y(getattr(cfg, 'Y_LABEL_Y', 0.5))   # centre of the label, in axes fractions (0.5 = middle)
+            label_y = getattr(cfg, 'Y_LABEL_Y', 0.5)   # centre of the label, in axes fractions (0.5 = middle)
+            if isinstance(label_y, dict):              # or {y_key: fraction}, one per row
+                label_y = label_y.get(y_key, 0.5)
+            text.set_y(label_y)
             if cfg.SHOW_ARROWS:
                 g.add_arrow(text, y_key, 'y')
     for i in range(n_lines * n_keys):
@@ -283,6 +306,11 @@ def figure(nested_data, cfg, datasets, rows, name):
             if (i, j) not in cell:
                 axes[i][j].set_visible(False)
 
+    if cfg.X_LABEL and getattr(cfg, 'X_LABEL_SHARED', False):
+        lbl = fig.supxlabel(cfg.X_LABEL, fontsize=getattr(cfg, 'X_LABEL_SHARED_SIZE', cfg.X_LABEL_SIZE))
+        up = getattr(cfg, 'X_LABEL_SHARED_OFFSET', 0)   # points; > 0 moves it up towards the panels
+        if up:   # on top of wherever the layout puts it (the legend below follows it)
+            lbl.set_transform(lbl.get_transform() + ScaledTranslation(0, up / 72, fig.dpi_scale_trans))
     if cfg.ALIGN_LABELS:
         for j in range(n_cols):
             fig.align_ylabels(axes[:, j])

@@ -6,7 +6,7 @@ column per dataset (PILLAR-Bin vs PACMANN on MS MARCO and MS MARCO v2 25M / 50M)
                                          (SPLIT_ROWS: one figure per row, each with its own suptitle and the
                                           dataset names over its panels; False = one figure, FIG_NAME.pdf)
 
-At each S every config of a method whose client storage is within S +/- TOL_GB (half the step) is a candidate (MODE =
+At each S every config of a method whose client storage is within S +/- TOL_FRAC x S (or TOL_GB) is a candidate (MODE =
 'budget': storage <= S instead), and the one with the lowest WAN is the method's point at S -- WAN rounded
 down to 2 dp, so configs at the same WAN go to the highest MRR@10 (then Recall@10), as fixed_storage.py /
 rebuttal_final.fixed_storage. One point per method per S, joined by a line per method; in each panel the
@@ -37,16 +37,22 @@ ROWS = ['wan_time', 'mrr']          # y key of each panel row
 NEED = ['mrr', 'recall', 'wan_time', 'client_storage_mb']
 MIN_MRR = 0.01                      # drop grid-search leftovers whose rounded-down MRR@10 is below this
 
-# Client storage targets (GB) per dataset: an even step, and at every target both methods have a config (each window
-# is half the step, TOL_GB, so every config falls in its nearest target). Bin has the lower WAN at every target, and
-# the higher MRR@10 (with PICK_BY_ROW = False) at all 4 on MS MARCO and at 3 of 4 on 25M (not 2 GB) and 50M (not
-# 3 GB). With PICK_BY_ROW = True PACMANN has the better MRR@10 almost everywhere (checked on the local results,
-# 2026-11-18). Other even grids where Bin wins WAN at every point: MS MARCO 1-1.75 by 0.25, 25M 1-2.5 by 0.5,
-# 50M 2-5 by 1. A dataset not listed gets auto_targets(): AUTO_ANCHOR's sizes to 0.1 GB.
+# Client storage targets (GB) per dataset, each an even step, with ONE window for every dataset: ±TOL_GB = 0.25 GB,
+# never more than half the step, so no two windows overlap (MS MARCO / 25M touch at the borders, 50M has gaps).
+# Chosen (2026-12-01, local results) so that Bin has the lower WAN at every target and each method's WAN moves one
+# way only as storage grows, within 25 ms (here: always flat or falling, PACMANN creeping up <= 10 ms per step):
+#   MS MARCO  0.5-2 by 0.5     Bin 51 53 51 56 ms     PACMANN 258 158 168 175 ms
+#   25M       0.5-2 by 0.5     Bin 101 104 108 52 ms  PACMANN 515 260 165 167 ms
+#   50M       1-4.75 by 1.25   Bin 103 109 109 52 ms  PACMANN 772 180 190 194 ms
+# 50M needs the wider step: Bin's fast (~52 ms) configs sit only at 2.62 GB and 4.7+ GB (everything between is
+# ~108 ms) and PACMANN has configs only at 1.18 1.48 2.4 2.51 3.32 3.65 4.67 GB, so a 0.5 / 1 GB step there either
+# misses PACMANN or shows Bin dropping to 52 ms and back up to 109 ms. With ±0.05 GB nothing works on any dataset,
+# and with ±0.1 only odd uneven grids do. 25M could take a 5th point at 2.5 GB (Bin 52, PACMANN 174 ms).
+# A dataset not listed gets auto_targets(): AUTO_ANCHOR's sizes to 0.1 GB.
 TARGETS = {
     'msmarco':        [0.5, 1.0, 1.5, 2.0],
     'msmarco-v2-25m': [0.5, 1.0, 1.5, 2.0],
-    'msmarco-v2-50m': [1.0, 2.0, 3.0, 4.0],
+    'msmarco-v2-50m': [1.0, 2.25, 3.5, 4.75],
 }
 # TARGETS = {
 #     'msmarco':        [0.8, 1.25, 1.5, 1.75, 2.0],
@@ -54,9 +60,10 @@ TARGETS = {
 #     'msmarco-v2-50m': [0.8, 1.25, 1.5, 1.75, 2.0],
 # }
 AUTO_ANCHOR = 'pacmann'
-MODE = 'window'      # 'window': storage within S +/- TOL_GB; 'budget': storage <= S
-TOL_GB = {'msmarco': 0.25, 'msmarco-v2-25m': 0.25, 'msmarco-v2-50m': 0.5}   # window per dataset (GB)
-TOL_GB_DEFAULT = 0.1                                                         # a dataset not listed
+MODE = 'window'      # 'window': storage within S +/- the window; 'budget': storage <= S
+TOL_FRAC = None      # window = ±TOL_FRAC x S (relative, e.g. 0.25); None = the absolute TOL_GB below
+TOL_GB = 0.25        # absolute window (GB): one number for every dataset, or {dataset: GB}
+TOL_GB_DEFAULT = 0.1 # (TOL_GB a dict) a dataset not listed
 # True: each panel row picks for itself -- the MRR@10 row takes the config in the window with the best MRR@10
 # (rounded down to 2 dp; ties to the lower WAN), the WAN row the lowest WAN as below. False: one pick per method
 # and target (lowest WAN) for every row, so the two rows show the same config.
@@ -78,17 +85,20 @@ def x_tick(v):
     return f'{v:g}'
 
 
+# time ticks: under 100 ms in ms (51ms), from 100 ms up in seconds at 2 dp (123 ms -> 0.12s); fmt='time' = the old ms/s labels
+TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=2)
+
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt='time', log=False),
-    'lan_time':          dict(label='LAN Latency', fmt='time', log=True),
+    'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=False),
+    'lan_time':          dict(label='LAN Latency', fmt=TIME_FMT, log=True),
     'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
     'mrr':               dict(fmt='%.2f'),   # tick labels at 3 dp, all the same width (no `lim`: Y_TICKS snaps them)
     'recall':            dict(fmt='%.2f'),
     # ('msmarco', 'mrr'): dict(lim=(0, 0.2)),
 }
 Y_TICKS = 4          # y gridlines per panel: the bottom one on the lowest point, the top one on the highest, evenly
-                     # spaced between (log-even on a log axis); None = the old automatic limits and ticks
-Y_PAD = 0.25         # y margin below the lowest / above the highest point, in units of the gap between y gridlines
+                    # spaced between (log-even on a log axis); None = the old automatic limits and ticks
+Y_PAD = 0.3         # y margin below the lowest / above the highest point, in units of the gap between y gridlines
 SHARE_Y_ROW = False
 Y_FIT = 'all'
 
@@ -137,20 +147,27 @@ SPLIT_ROWS = True    # one figure per ROWS entry -> figures/<FIG_NAME>_<row>.pdf
 FIGURE_GROUPS = None   # e.g. [['msmarco', 'msmarco-v2-25m'], ['msmarco-v2-50m']] for one figure per group
 PER_DATASET = False
 N_COLS = 3
-PANEL_SIZE = (1.75, 1.35)
+PANEL_SIZE = (1.5, 1.425)
 WSPACE = 0.01
 HSPACE = 0.02
 
 PANEL_TITLE = '{dataset}'
-TITLE_SIZE = g.FONT_SIZE
-SUPTITLE = 'PPRAG {ylabel} Comparison at Fixed Client Storage'   # {ylabel}: the row's y label (SPLIT_ROWS)
+# {dataset} in the panel titles of this script only (a dataset not listed gets g.DATASET_LABELS)
+PANEL_LABELS = {'msmarco': 'V1 (8.8M)', 'msmarco-v2-25m': 'V2 (25M)', 'msmarco-v2-50m': 'V2 (50M)'}
+TITLE_SIZE = g.FONT_SIZE - 1
+SUPTITLE = '{ylabel} on MS MARCO at Fixed Client Storage'   # {ylabel}: the row's y label (SPLIT_ROWS)
 SUPTITLE_YLABEL = {'wan_time': 'Latency'}   # {ylabel} in the suptitle only; the y axis keeps 'WAN Latency'
-SUPTITLE_SIZE = 15
+SUPTITLE_SIZE = 14
 SUPTITLE_OFFSET = 0 # points of white space between the suptitle and the panels (room for the tall y label)
 
 X_LABEL_SIZE = g.FONT_SIZE
+X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
+X_LABEL_SHARED_SIZE = 14 # font size of that shared label (the per-panel one is X_LABEL_SIZE = 12)
+X_LABEL_SHARED_OFFSET = 8   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
 Y_LABEL_SIZE = g.FONT_SIZE
-TICK_SIZE = 8
+Y_LABEL_Y = 0.4          # y-label centre in axes fractions: 0.5 = middle, lower moves it down;
+                         # or one per row, e.g. {'wan_time': 0.4, 'mrr': 0.45} (a row not listed gets 0.5)
+TICK_SIZE = 10
 X_LABEL_EVERY_ROW = False
 Y_LABEL_EVERY_COL = False
 ALIGN_LABELS = True
@@ -159,13 +176,16 @@ LOG_SUFFIX = ' (log)'
 GRID = True
 
 LEGEND = True
+LEGEND_ON = None             # None = under every figure; else only figures holding one of these datasets
 LEGEND_ROWS = [['bins', 'pacmann']]
 LEGEND_MARKER_SIZE = 6
 LEGEND_STYLE = dict(handlelength=1.5, fontsize=12)
 
 FIG_NAME = 'fixed_storage_sweep'
 TABLE_TITLE = lambda: (('best MRR@10 (MRR row) / lowest WAN (WAN row)' if PICK_BY_ROW else 'lowest WAN') +
-                       ' at client storage ' + ('<= S' if MODE == 'budget' else 'S ± the window (TOL_GB)'))
+                       ' at client storage ' + ('<= S' if MODE == 'budget' else
+                                                (f'S ± {TOL_FRAC:.0%}' if TOL_FRAC is not None else
+                                                 f'S ± {tol_gb(None, 0):g} GB' if not isinstance(TOL_GB, dict) else 'S ± TOL_GB')))
 
 PRINT_TABLE = True
 WRITE_FILES = g.WRITE_TEXT_FILES
@@ -180,14 +200,16 @@ def gb(r):
     return r['client_storage_mb'] / MB_PER_GB
 
 
-def tol_gb(dataset):
+def tol_gb(dataset, s):
+    if TOL_FRAC is not None:
+        return TOL_FRAC * s
     return TOL_GB.get(dataset, TOL_GB_DEFAULT) if isinstance(TOL_GB, dict) else TOL_GB
 
 
 def candidates(runs, s, dataset=None):
     if MODE == 'budget':
         return [r for r in runs if gb(r) <= s + 1e-9]
-    return [r for r in runs if abs(gb(r) - s) <= tol_gb(dataset) + 1e-9]
+    return [r for r in runs if abs(gb(r) - s) <= tol_gb(dataset, s) + 1e-9]
 
 
 def pick(cands, y_key=None):

@@ -16,9 +16,10 @@ values, and to be robust to configs that "jump" around a fixed value:
     The options below are for CANDIDATES = 'all' / 'pareto' only. They average over a window, and that mean depends
     on how many slow, dominated configs the grid happens to put near T, so it jumps (e.g. PACMANN on SciFact:
     mean 1.05 s at 0.5 from 3 configs, 0.52 s at 0.6).
-  * window: a config counts at T when its raw score is within T +/- WINDOW, e.g. WINDOW = 0.05 makes T = 0.35 take
-    everything from 0.30 to 0.40. WINDOW = STEP / 2 tiles the axis (every config counted once); a bigger WINDOW
-    overlaps neighbouring targets and smooths more.
+  * window: a config counts at T when its raw score is in [T - WINDOW_BELOW, T + WINDOW_ABOVE], e.g. 0.05 / 0.05
+    makes T = 0.35 take everything from 0.30 to 0.40. Widths adding up to STEP tile the axis (every config counted
+    once): STEP / 2 each side rounds to the nearest target, 0 / STEP rounds down (every point reaches its T). A
+    wider window overlaps neighbouring targets and smooths more; a narrower one drops configs between targets.
   * aggregate: the method's point at T is the MEAN (AGG) of every matching config's WAN, not one config. AGG = 'min'
     gives the old behaviour (fastest config in the window).
   * CANDIDATES = 'pareto' first drops each method's dominated configs (another config is both faster and better), so
@@ -50,34 +51,43 @@ import plot_utils as pu
 
 SCORE = os.environ.get('SCORE', 'mrr')   # x axis: 'mrr' (MRR@10) or 'recall' (Recall@10)
 K = g.K_MAIN
-DATASETS = ['msmarco', 'scifact']        # add more here (and to FIGURE_GROUPS)
+DATASETS = ['msmarco', 'fever']        # add more here (and to FIGURE_GROUPS)
 METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']   # line / legend order
-SHOW_TIPTOE = False                      # True: Tiptoe drawn too
-SHOW_COEUS = False                       # True: Coeus drawn too
+SHOW_TIPTOE = True                      # True: Tiptoe drawn too
+SHOW_COEUS = True                       # True: Coeus drawn too
 BINS_FILTER = {}                         # e.g. {'vec': 1}: only single-DB bins runs
 ROWS = ['wan_time']                      # y key of each panel row, e.g. ['wan_time', 'client_storage_mb']
 MIN_MRR = 0.01                           # drop runs whose rounded-down MRR@10 is below this (0 = keep all)
+SINGLE_POINT = {'coeus'}                 # methods drawn as ONE point (their best SCORE, ties to the lower WAN) instead of
+                                         # a line; Coeus's WAN barely changes, so its line is just flat. The other
+                                         # picks stay in the table. set() = every method gets its line
 
 # ---- targets
-STEP = 0.1                  # gap between targets
-STEP_BY_DATASET = {'scifact': 0.1}         # e.g. {'msmarco': 0.025}
-START = None                 # first target; None = STEP (i.e. STEP, 2 STEP, ... up to dense)
+STEP = 0.05                  # gap between targets
+# STEP_BY_DATASET = {'scifact': 0.1}         # e.g. {'msmarco': 0.025}
+STEP_BY_DATASET = {'fever': 0.1}   # FEVER's range is ~2.5x MSMARCO's; with START = 0.05 its targets are 0.05, 0.15, ... 0.75
+START = 0.05                 # first target (every dataset); None = its step. 0.05 leaves MSMARCO as it was and offsets
+                             # FEVER so its last target (0.75) catches the configs where tree overtakes bins
 UP_TO = 'Dense'              # baselines.json entry the targets stop at ('Dense', 'BM25', 'HybridRRF'); None = up to
                              # the best config of any method
-UP_TO_SLACK = 0.25            # also allow targets up to reference + this (e.g. STEP / 2 to include the next step)
+UP_TO_SLACK = 0.0            # also allow targets up to reference + this (e.g. STEP / 2 to include the next step)
 TARGETS = {}                 # per dataset, overrides the generated list, e.g. {'msmarco': [0.1, 0.2, 0.3]}
 MAX_TARGETS = 200            # safety: more targets than this per dataset is an error (a tiny STEP), not a huge loop
 REQUIRE_ALL = False         # True: only keep targets where every shown method has at least one config
 
 # ---- matching and averaging
-WINDOW = 0.025               # half-width round T on the RAW score: T +/- WINDOW (0.05 -> T = 0.35 takes 0.30 ... 0.40)
-WINDOW_BY_DATASET = {}       # per dataset, in place of WINDOW
-AGG = 'mean'                 # 'mean', 'median', 'gmean' (geometric mean, kinder to one slow outlier) or 'min'
+WINDOW_BELOW = 0.025         # a config counts at T when its RAW score is in [T - WINDOW_BELOW, T + WINDOW_ABOVE]
+WINDOW_ABOVE = 0.025         # (0.025 / 0.025 -> T = 0.35 takes 0.325 ... 0.375). One-sided: 0 / STEP keeps only
+                             # configs that reach T ([T, T + STEP]); STEP / 0 only those up to T. Keep
+                             # WINDOW_BELOW + WINDOW_ABOVE >= STEP, or configs between targets count nowhere
+WINDOW_BY_DATASET = {'msmarco': 0.015, 'fever': 0.025}   # per dataset, in place of the two above: a number (both
+                             # sides) or (below, above). Tightest values where bins/tree win every target with unbroken lines
+AGG = 'min'                 # 'mean', 'median', 'gmean' (geometric mean, kinder to one slow outlier) or 'min'
                              # (the fastest config, like plot_fixed_mrr.py)
-CANDIDATES = 'at_least'      # 'at_least': the lowest WAN of every config scoring >= T (WINDOW and AGG ignored): the
+CANDIDATES = 'all'      # 'at_least': the lowest WAN of every config scoring >= T (window and AGG ignored): the
                              #   cheapest way to reach T, i.e. the Pareto frontier read off at T. It never goes down as T
                              #   goes up and doesn't depend on how many slow configs the grid happens to put near T.
-                             # 'all': AGG over every config within T +/- WINDOW (jumps around wherever the grid is
+                             # 'all': AGG over every config within the window round T (jumps around wherever the grid is
                              #   sparse or full of dominated configs, e.g. PACMANN on SciFact at 0.4-0.6);
                              # 'pareto': like 'all', but only each method's non-dominated configs
                              # (no other config of that method is both faster on PARETO_COST and better on SCORE)
@@ -85,7 +95,7 @@ PARETO_COST = 'wan_time'
 MIN_COUNT = 1                # a method needs at least this many configs in the window to get a point at T
 
 # ---- reference line
-DENSE_LINE = True            # dotted vertical line at the UP_TO reference
+DENSE_LINE = False            # dotted vertical line at the UP_TO reference
 DENSE_LINE_STYLE = dict(color='#555555', linewidth=0.9, linestyle=':', zorder=1)
 DENSE_LABEL = 'Dense Baseline'        # small text by the line; None for none
 DENSE_LABEL_SIZE = 8
@@ -95,13 +105,29 @@ DENSE_LABEL_SIZE = 8
 # ======================================================================
 
 X_PAD = 0.4                  # x margin either side of the first / last target, in units of STEP
+X_AT = 'actual'              # where each point is drawn: 'target' = exactly on its T (the methods line up at each T);
+                             # 'actual' = at its own score (the picked config's MRR@10, or the group's mean with AGG
+                             # 'mean'). With 'actual', LINE_ACROSS_GAPS = True joins a method's points in x order
 X_CATEGORICAL = False
 X_TICK_ROTATION = 0
 X_LABEL_EVERY = 2            # only every n-th target gets a tick label (1 = all); the gridlines stay on every target
+                             # (datasets in X_TICKS ignore this)
+# Exact x ticks (and gridlines) per dataset, in place of the targets. The axis starts at the first tick, so it shows
+# (e.g. 0.00), and reaches at least the last. A dataset not listed keeps the target ticks above.
+X_TICKS = {
+    'msmarco': [0.0, 0.10, 0.20, 0.3],
+    'fever':   [0.0, 0.25, 0.5, 0.75],
+}
+X_TICK_FMT = '{:.2f}'        # X_TICKS labels (and the target ticks)
+X_TICK_TRIM = True           # drop trailing zeros from those labels: 0.60 -> 0.6, 0.00 -> 0
+X_TICKS_PAD = 0.0            # extra room left of the first tick, in units of STEP (0 = the axis starts on it)
+
+# time ticks: under 100 ms in ms (51ms), from 100 ms up in seconds at 2 dp (123 ms -> 0.12s); fmt='time' = the old ms/s labels
+TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=2)
 
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt='time', log=False),
-    'lan_time':          dict(label='LAN Latency', fmt='time', log=True),
+    'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=True),
+    'lan_time':          dict(label='LAN Latency', fmt=TIME_FMT, log=True),
     'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
     'client_storage_mb': dict(label='Client Storage', fmt='bytes', base='MB', log=True),
     'mrr':               dict(fmt='plain', lim=(0, None)),
@@ -149,23 +175,26 @@ STACK_ORDER = None
 # CONFIG: LAYOUT, TITLES, LEGEND, OUTPUT
 # ======================================================================
 
-FIGURE_GROUPS = [['msmarco', 'scifact']]   # one PDF per group; None = one PDF with every dataset
+FIGURE_GROUPS = [['msmarco', 'fever']]   # one PDF per group; None = one PDF with every dataset
 PER_DATASET = False
 N_COLS = 2
-PANEL_SIZE = (2.4, 1.5)
+PANEL_SIZE = (1.75, 1.5)
 WSPACE = 0.01
 HSPACE = 0.01
 
 PANEL_TITLE = '{dataset}'
 TITLE_SIZE = g.FONT_SIZE
-SUPTITLE_TEMPLATE = 'PPRAG Latency vs {score}'   # {score} = MRR@10 / Recall@10; None for none
+SUPTITLE_TEMPLATE = 'PPRAG Latency at Fixed {score}'   # {score} = MRR@10 / Recall@10; None for none
 SUPTITLE_ON = None           # None = every figure
 SUPTITLE_SIZE = 15
 SUPTITLE_OFFSET = 0
 
 X_LABEL_SIZE = g.FONT_SIZE
+X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
+X_LABEL_SHARED_SIZE = 14 # font size of that shared label (the per-panel one is X_LABEL_SIZE = 12)
+X_LABEL_SHARED_OFFSET = 6   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
 Y_LABEL_SIZE = g.FONT_SIZE
-TICK_SIZE = 8
+TICK_SIZE = 10
 X_LABEL_EVERY_ROW = False
 Y_LABEL_EVERY_COL = False
 Y_LABEL_Y = 0.5
@@ -205,8 +234,8 @@ def use_score(score):
     SUPTITLE = SUPTITLE_TEMPLATE.replace('{score}', lab) if SUPTITLE_TEMPLATE else None
     X_TABLE = lab + ' {t:.2f}'
     TABLE_TITLE = lambda: (f'lowest WAN of the configs with {lab} >= T' if CANDIDATES == 'at_least' else
-                           f'{AGG} WAN of the configs within {lab} T ± {WINDOW:.3f}'
-                           + ''.join(f'; {d} ± {w:.3f}' for d, w in WINDOW_BY_DATASET.items())
+                           f'{AGG} WAN of the configs within {lab} T {_window_text(WINDOW_BELOW, WINDOW_ABOVE)}'
+                           + ''.join(f'; {d} {_window_text(*_window(d))}' for d in WINDOW_BY_DATASET)
                            + (', Pareto configs only' if CANDIDATES == 'pareto' else ''))
 
 
@@ -249,7 +278,13 @@ def reference(dataset):
 # ======================================================================
 
 def _window(dataset):
-    return WINDOW_BY_DATASET.get(dataset, WINDOW)
+    """(below, above) on dataset"""
+    w = WINDOW_BY_DATASET.get(dataset, (WINDOW_BELOW, WINDOW_ABOVE))
+    return (w, w) if isinstance(w, (int, float)) else tuple(w)
+
+
+def _window_text(below, above):
+    return f'± {below:.3f}' if math.isclose(below, above) else f'-{below:.3f} / +{above:.3f}'
 
 
 def _pareto(runs):
@@ -274,8 +309,8 @@ def candidates(runs, t, dataset=None):
     if CANDIDATES == 'at_least':
         cands = [r for r in runs if r[SCORE] >= t - 1e-9]
     else:
-        w = _window(dataset) + 1e-9
-        cands = [r for r in runs if abs(r[SCORE] - t) <= w]
+        below, above = _window(dataset)
+        cands = [r for r in runs if t - below - 1e-9 <= r[SCORE] <= t + above + 1e-9]
     return cands if len(cands) >= MIN_COUNT else []
 
 
@@ -306,6 +341,24 @@ def pick(cands, y_key=None):
 
 def run_x(r):
     return r[SCORE]
+
+
+def filter_picks(rows, dataset, method):
+    """fixed_sweep hook: for SINGLE_POINT methods, hide every pick but the best-scoring one (kept in the table)"""
+    if method not in SINGLE_POINT:
+        return rows
+    picked = [p for _, _, p in rows if p is not None]
+    if not picked:
+        return rows
+    best = max(picked, key=lambda p: (p[SCORE], -p['wan_time']))
+    keep = next(i for i, (_, _, p) in enumerate(rows) if p is best)   # once: with AGG 'min' the same run can be
+    return [(t, c, p if p is None or i == keep else dict(p, _hidden=True))   # the pick at several targets (copies,
+            for i, (t, c, p) in enumerate(rows)]                            # so the shared run isn't marked)
+
+
+def point_x(t, pick):
+    """x of a pick for fixed_sweep: None = on its target t"""
+    return pick[SCORE] if X_AT == 'actual' else None
 
 
 def auto_targets(per_method, dataset=None):
@@ -344,7 +397,10 @@ class _Targets(dict):
 
 
 def x_tick(v):
-    return f'{v:.2f}'
+    s = X_TICK_FMT.format(v)
+    if X_TICK_TRIM and '.' in s:
+        s = s.rstrip('0').rstrip('.')
+    return '0' if s in ('-0', '') else s
 
 
 # ======================================================================
@@ -352,10 +408,19 @@ def x_tick(v):
 # ======================================================================
 
 def decorate_panel(ax, dataset, y_key):
+    ticks = X_TICKS.get(dataset)
     labels = [t.get_text() for t in ax.get_xticklabels()]
-    if X_LABEL_EVERY and X_LABEL_EVERY > 1 and labels:
+    if ticks:
+        ax.set_xticks(ticks, [x_tick(t) for t in ticks])
+    elif X_LABEL_EVERY and X_LABEL_EVERY > 1 and labels:
         n = len(labels)   # keep the last label (closest to dense), then every n-th going left
         ax.set_xticks(ax.get_xticks(), [lab if (n - 1 - i) % X_LABEL_EVERY == 0 else '' for i, lab in enumerate(labels)])
+    if X_AT == 'actual':   # points can sit up to the window off their targets: widen the axis to keep them in view
+        xs = [x for ln in ax.get_lines() for x in ln.get_xdata() if x == x]
+        lo, hi = ax.get_xlim()
+        pad = 0.2 * STEP_BY_DATASET.get(dataset, STEP)
+        if xs:
+            ax.set_xlim(min(lo, min(xs) - pad), max(hi, max(xs) + pad))
     ref = reference(dataset)
     if DENSE_LINE and ref is not None and not X_CATEGORICAL:
         lo, hi = ax.get_xlim()
@@ -366,6 +431,14 @@ def decorate_panel(ax, dataset, y_key):
         if DENSE_LABEL:
             ax.text(ref, 0.97, f' {DENSE_LABEL}', transform=ax.get_xaxis_transform(), ha='right', va='top',
                     rotation=90, fontsize=DENSE_LABEL_SIZE, color=DENSE_LINE_STYLE.get('color', 'k'))
+    if ticks:   # start on the first tick (unless a point sits left of it), reach at least the last
+        step = STEP_BY_DATASET.get(dataset, STEP)
+        xs = [x for ln in ax.get_lines() for x in ln.get_xdata() if x == x]
+        lo, hi = ax.get_xlim()
+        left = ticks[0] - X_TICKS_PAD * step
+        if xs and min(xs) < left:
+            left = min(xs) - 0.2 * step
+        ax.set_xlim(left, max(hi, ticks[-1] + 0.1 * step))
 
 
 # ======================================================================
