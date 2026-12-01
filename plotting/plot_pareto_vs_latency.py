@@ -251,11 +251,11 @@ ROW_TITLE = 'PPRAG Comparison'   # None for no title
 ROW_PANEL_SIZE = (2.0, 1.05)     # (width, height) of one panel's cell, in inches, tick labels and y label
                                  # included; the title, latency label and legend are added on top of that
 ROW_PANEL_GAP = 0.02             # space between columns, as a fraction of the figure width
-ROW_ROW_GAP = 0.04               # space between rows, as a fraction of the figure height
+ROW_ROW_GAP = 0.12               # space between rows, as a fraction of the figure height
 ROW_TICK_SIZE = 11               # tick labels in row mode
 ROW_DATASET_STRIP = 0.4          # width of the strip down the left that holds the dataset names, in inches
-ROW_DATASET_SIZE = 16            # the dataset names
-ROW_DATASET_WEIGHT = 'normal'    # 'bold' for Times New Roman Bold
+ROW_DATASET_SIZE = 13            # the dataset names
+ROW_DATASET_WEIGHT = 'bold'      # 'normal' for regular Times New Roman
 ROW_LEGEND_ROWS = None           # legend lines in row mode; None puts every entry on one line (the
                                  # figure is wide enough), or e.g. LEGEND_ROWS-style [['bins', 'tree'], [...]]
 
