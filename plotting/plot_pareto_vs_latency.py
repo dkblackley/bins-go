@@ -229,6 +229,28 @@ LEGEND_MARKER_SIZE = 6          # markers in the legend, where they need less ro
 LEGEND_STYLE = dict(handlelength=0.6, fontsize=13)   # on top of g.LEGEND_STYLE /
                                                      # g.METHOD_LEGEND_STYLE
 
+# ==========================================
+# ROW MODE: every dataset in one figure
+# ==========================================
+
+ROW_MODE = True         # True: ONE figure, figures/pareto_comparison_rows.pdf, a row per dataset (its name
+                        # rotated down the left) and a column per ROW_Y_KEYS metric (its name above the top
+                        # row only, shared by the column), one ROW_TITLE, one latency label, one legend. Each
+                        # row keeps its own x ticks, as the datasets have different latency axes.
+                        # False: the 2x2 figure per dataset above
+ROW_Y_KEYS = ['mrr', 'recall', 'faithfulness', 'answer_relevancy']   # the columns, left to right
+ROW_TITLE = 'PPRAG Comparison'   # None for no title
+ROW_PANEL_SIZE = (2.0, 1.05)     # (width, height) of one panel's cell, in inches, tick labels included;
+                                 # the title, latency label and legend are added on top of that
+ROW_PANEL_GAP = 0.03             # space between columns, as a fraction of the figure width
+ROW_ROW_GAP = 0.04               # space between rows, as a fraction of the figure height
+ROW_TICK_SIZE = 11               # tick labels in row mode
+ROW_COL_TITLE_SIZE = 14          # the metric names over the columns
+ROW_DATASET_SIZE = 15            # the dataset names down the left
+ROW_DATASET_WEIGHT = 'bold'
+ROW_LEGEND_ROWS = None           # legend lines in row mode; None puts every entry on one line (the
+                                 # figure is wide enough), or e.g. LEGEND_ROWS-style [['bins', 'tree'], [...]]
+
 
 # ==========================================
 # THE FRONTIER
@@ -474,7 +496,7 @@ def marker_style(method, size=MARKER_SIZE):
                 markeredgewidth=MARKER_EDGE, zorder=2)
 
 
-def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY):
+def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_SIZE + 2):
     """
     One panel: a marker per config in its method's colour (POINTS), the
     frontier over all methods pooled as one black line (GLOBAL_FRONTIER) and,
@@ -483,7 +505,7 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY):
     titles and the legend are set by the caller.
     """
     ax.grid(True, which='major')
-    ax.tick_params(labelsize=TICK_SIZE + 2)
+    ax.tick_params(labelsize=tick_size)
 
     def usable(runs):
         return [r for r in runs if pu.is_number(r.get(x_key)) and pu.is_number(r.get(y_key))]
@@ -676,9 +698,11 @@ def nice_step(size):
     return next(m * power for m in (1, 2, 2.5, 5, 10) if m * power >= size * (1 - 1e-9))
 
 
-def legend_rows(drawn):
-    """LEGEND_ROWS, or the default built from g.METHOD_LEGEND_ROWS, without the methods not in `drawn`."""
-    rows = LEGEND_ROWS
+def legend_rows(drawn, rows=LEGEND_ROWS, one_line=False):
+    """`rows` (LEGEND_ROWS), or the default built from g.METHOD_LEGEND_ROWS (all on one line when
+    one_line), without the methods not in `drawn`."""
+    if rows is None and one_line:
+        rows = [[m for m in g.METHOD_ORDER if m in drawn] + ['global']]
     if rows is None:
         listed = {m for row in g.METHOD_LEGEND_ROWS for m in row}
         rows = list(g.METHOD_LEGEND_ROWS) + [[m for m in g.METHOD_ORDER if m not in listed]]
@@ -711,7 +735,7 @@ def legend_handle(entry):
     return None
 
 
-def combined_legend(fig, drawn):
+def combined_legend(fig, drawn, rows=None):
     """
     legend_rows() centred under the figure, one line per row ('Bin  Tree', then
     'PACMANN  Coeus  Tiptoe  Pareto Frontier'). `drawn` is the methods with a point. Same layout as pu.method_legend, which can't
@@ -725,7 +749,7 @@ def combined_legend(fig, drawn):
     fig.draw_without_rendering()   # lay out the figure so each line knows where to go
     top = fig.get_tightbbox().y0 / fig.get_figheight()   # bottom of the axes, labels, ...
     legends = []
-    for row in legend_rows(drawn):
+    for row in rows if rows is not None else legend_rows(drawn):
         handles = [h for h in (legend_handle(entry) for entry in row) if h is not None]
         if not handles:
             continue
@@ -738,16 +762,75 @@ def combined_legend(fig, drawn):
     return legends
 
 
+def dataset_panels(nested_data, dataset):
+    """(y key -> {method: runs} for that panel, number of RAGAS stand-ins used) for one dataset:
+    the BEST_N picks, with RAGAS_STAND_INS swapped in for the RAGAS panels."""
+    picked = method_runs(nested_data, dataset)
+    ragas_picked, stand_ins = (ragas_stand_ins(nested_data, dataset, picked) if RAGAS_STAND_INS
+                               else (picked, 0))
+    return (lambda y_key: ragas_picked if y_key in RAGAS_KEYS else picked), stand_ins
+
+
+def plot_rows(nested_data, datasets, x_key=X_KEY):
+    """
+    ROW_MODE: one figure, a row per dataset and a ROW_Y_KEYS column per metric. The metric
+    names head the columns (top row only), the dataset names run down the left of each row,
+    every row keeps its own x tick labels, and the title, latency label and legend appear once.
+    """
+    rows = []   # (dataset, panel_runs)
+    stand_ins = 0
+    for dataset in datasets:
+        panel_runs, used = dataset_panels(nested_data, dataset)
+        if not any(pu.metrics_with_data(panel_runs(y), x_key, [y]) for y in ROW_Y_KEYS):
+            pu.log.warning("pareto_comparison_rows: %s has no run with %s and any of %s, row left out",
+                           dataset, x_key, ROW_Y_KEYS)
+            continue
+        rows.append((dataset, panel_runs))
+        stand_ins += used
+    if not rows:
+        pu.log.warning("pareto_comparison_rows: no dataset to draw, no figure")
+        return 0
+
+    n_rows, n_cols = len(rows), len(ROW_Y_KEYS)
+    height = n_rows * ROW_PANEL_SIZE[1] + 0.35 * bool(ROW_TITLE) + 0.3 + 0.3   # title, column names, x label
+    fig = plt.figure(figsize=(n_cols * ROW_PANEL_SIZE[0], height), layout='constrained')
+    fig.get_layout_engine().set(wspace=ROW_PANEL_GAP, hspace=ROW_ROW_GAP)
+    axes = fig.subplots(n_rows, n_cols, squeeze=False)   # no sharex: each dataset has its own latency axis
+
+    drawn = set()
+    for r, (dataset, panel_runs) in enumerate(rows):
+        for c, y_key in enumerate(ROW_Y_KEYS):
+            ax = axes[r][c]
+            if not pu.metrics_with_data(panel_runs(y_key), x_key, [y_key]):
+                pu.warn_once("pareto_comparison_rows: %s has no run with %s, panel left empty", dataset, y_key)
+                ax.set_axis_off()
+                continue
+            drawn |= draw_panel(ax, panel_runs(y_key), dataset, y_key, x_key, tick_size=ROW_TICK_SIZE)
+        axes[r][0].set_ylabel(g.DATASET_LABELS.get(dataset, dataset), fontsize=ROW_DATASET_SIZE,
+                              fontweight=ROW_DATASET_WEIGHT, labelpad=6)
+    fig.align_ylabels(axes[:, 0])   # dataset names in one column, whatever the tick label widths
+
+    for c, y_key in enumerate(ROW_Y_KEYS):   # metric names once, over the top row
+        g.add_arrow(axes[0][c].set_title(g.label(y_key, K), fontsize=ROW_COL_TITLE_SIZE), y_key, 'x')
+
+    log = axes[-1][0].get_xscale() == 'log'
+    text = SUP_X_LABELS.get(x_key, x_label(x_key)) + (X_LOG_SUFFIX if log else '')
+    g.add_arrow(fig.supxlabel(text, fontsize=X_LABEL_SIZE), x_key, 'x')
+    if ROW_TITLE:
+        fig.suptitle(ROW_TITLE, fontsize=20)
+
+    combined_legend(fig, drawn, legend_rows(drawn, ROW_LEGEND_ROWS, one_line=True))
+    pu.save_figure(fig, 'pareto_comparison_rows')
+    return stand_ins
+
+
 def plot_dataset(nested_data, dataset, x_key=X_KEY):
     """
     The 2x2 figure for one dataset, a Y_KEYS metric per panel, all sharing the
     latency axis, labelled once per column under the bottom row. One legend
     below everything.
     """
-    picked = method_runs(nested_data, dataset)
-    ragas_picked, stand_ins = (ragas_stand_ins(nested_data, dataset, picked) if RAGAS_STAND_INS
-                               else (picked, 0))
-    panel_runs = lambda y_key: ragas_picked if y_key in RAGAS_KEYS else picked
+    panel_runs, stand_ins = dataset_panels(nested_data, dataset)
     y_keys = [y for y in Y_KEYS if pu.metrics_with_data(panel_runs(y), x_key, [y])]
     if len(y_keys) < len(Y_KEYS):
         pu.warn_once("pareto_comparison/%s: no run has %s, panel(s) left out", dataset,
@@ -787,10 +870,15 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
 
 def make_plots(nested_data, datasets=None):
     """
-    one figure per dataset: `datasets`, else DATASETS, else g.DATASETS (the DATASETS env variable). With
-    RAGAS_STAND_INS on, raises once every figure is drawn if not one stand-in was needed any more.
+    one figure per dataset (or, with ROW_MODE, one figure with a row each): `datasets`, else DATASETS,
+    else g.DATASETS (the DATASETS env variable). With RAGAS_STAND_INS on, raises once every figure is
+    drawn if not one stand-in was needed any more.
     """
-    stand_ins = sum(plot_dataset(nested_data, dataset) or 0 for dataset in datasets or DATASETS or g.DATASETS)
+    datasets = datasets or DATASETS or g.DATASETS
+    if ROW_MODE:
+        stand_ins = plot_rows(nested_data, datasets)
+    else:
+        stand_ins = sum(plot_dataset(nested_data, dataset) or 0 for dataset in datasets)
     if RAGAS_STAND_INS and not stand_ins:
         raise RuntimeError("plot_pareto_vs_latency.py: every pick has RAGAS now, so no stand-in was used. The "
                            "figures are drawn; delete RAGAS_STAND_INS, ragas_stand_ins() and its calls in "
