@@ -136,8 +136,7 @@ RANKS_DIRS = g.BASELINES_DIRS + [os.path.dirname(os.path.abspath(__file__)), os.
 BASELINES_JSON = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines.json'),
                   os.path.join(g.DATASETS_ROOT, 'baselines.json')]
 DENSE_PRECISION_DIRS = RANKS_DIRS + [os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines_out')]
-HOPPER_ROOT = {'results_simulated': '/scratch/dblackle/results_simulated/', 'results': '/scratch/dblackle/results/',
-               'results_real': '/scratch/dblackle/results/'}
+HOPPER_ROOT = {'results_simulated': '/scratch/dblackle/results_simulated/', 'results': '/scratch/dblackle/results/'}
 NEEDED_LIST_DIR = os.environ.get('NEEDED_LIST_DIR', g.FIGURE_DIR)   # rsync --files-from lists land here
 # ================================================================================================= end CONFIG
 

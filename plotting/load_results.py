@@ -25,7 +25,9 @@ REAL RUNS PER DATASET
 ---------------------
 On the datasets in g.REAL_DATASETS (default scifact msmarco nq fever) the bins / pacmann / tree runs are read from
 g.REAL_RESULTS_DIRS only (run['source'] = 'real'); a config that has only a simulated run is left out and counted in
-the log. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
+the log. Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
+an older version of the method) are never taken as real runs. Tiptoe / Coeus found in a REAL_RESULTS_DIRS folder (on
+hopper they live there) are still marked source = 'simulated': they never are real runs. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
 exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
 
 CURRENT GRID FILTER
@@ -582,6 +584,9 @@ def _load_folder(folder, candidates):
     return 'ok', run.get('method', method), run
 
 
+OLD_TREE_FORMAT_OK = re.compile(r'^tree_grid_.*_c\d+_k\d+$')   # the current tree folder format (with c = k_candidates)
+
+
 def _folder_dataset(name):
     """dataset of a bins / pacmann / tree folder name, or None"""
     for pattern in (BINS_NAME, PACMANN_NAME, TREE_NAME):
@@ -724,10 +729,16 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         no_real = Counter()
         for folder in list(candidates):
             name = os.path.basename(folder)
-            if name.split('_', 1)[0] not in g.GRID_METHODS:
+            method = name.split('_', 1)[0]
+            if method not in g.GRID_METHODS:   # Tiptoe / Coeus: always simulated, wherever they are stored
+                candidates[folder] = list(dict.fromkeys((d, 'simulated') for d, _ in candidates[folder]))
                 continue
             want = 'real' if _folder_dataset(name) in g.REAL_DATASETS else 'simulated'
             keep = [c for c in candidates[folder] if c[1] == want]
+            if want == 'real' and method == 'tree' and not OLD_TREE_FORMAT_OK.search(name):
+                no_real['tree (old name format, not used)'] += 1   # pre-November tree method
+                del candidates[folder]
+                continue
             if not keep:
                 if want == 'real' and os.path.exists(os.path.join(candidates[folder][0][0], folder, 'metadata.json')):
                     no_real[f"{name.split('_', 1)[0]}/{_folder_dataset(name)}"] += 1

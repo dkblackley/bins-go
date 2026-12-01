@@ -67,13 +67,14 @@ ONLY_SIMULATED = os.environ.get('ONLY_SIMULATED', '1') != '0'
 # keeps its simulated runs (msmarco-v2 and its 25M / 50M subsets have no real runs). Real runs carry server timings
 # (TotalAnswerTime, PreprocessingTime); Bin / Tree give the same MRR, bytes and WAN as their simulated runs, PACMANN
 # rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus are not affected (always simulated).
-# REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs' metadata.json are synced into
-# ../datasets/results_real (only metadata.json is needed):
-#   rsync -am --include='*/' --include='metadata.json' --exclude='*' hopper:/scratch/dblackle/results/ <that folder>/
+# REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs live in ../datasets/results, the same
+# folder as on hopper (metadata.json is all the loader needs; query_scores.json for reviewer_tables.py's Table 3):
+#   rsync -am --include='bins_*/' --include='pacmann_*/' --include='tree_*/' --include='*/metadata.json' \
+#     --include='*/query_scores.json' --exclude='*' hopper:/scratch/dblackle/results/ <that folder>/
 REAL_DATASETS = os.environ.get('REAL_DATASETS', 'scifact msmarco nq fever').split()
 _REAL_DEFAULT = '/scratch/dblackle/results'
 if not os.path.isdir(_REAL_DEFAULT):
-    _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results_real'))
+    _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results'))
 REAL_RESULTS_DIRS = [d for d in os.environ.get('REAL_RESULTS_DIR', _REAL_DEFAULT).split(os.pathsep) if d]
 # ONLY_CURRENT_GRID (on by default): bins / pacmann / tree runs are only loaded when their folder is in CURRENT_GRID_FILE,
 # the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh writes it). Runs from older grids and
