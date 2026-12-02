@@ -522,7 +522,8 @@ func Runtree(config *globals.Args) *PIRTree {
 	if P.variant != "" {
 		logrus.Infof("tree ablation: variant %s (mode %s)", P.variant, P.mode)
 	}
-	if bc.Precompute {
+	// centroid mode has no Round 1 / 2, the only users of the layout (and its shape B<G>_r0_s<G> has no layout.json)
+	if bc.Precompute && P.mode != modeCentroid {
 		P.layout, err = loadLayout(bc.LayoutPath)
 		if err != nil {
 			logrus.Fatalf("Error loading layout: %v", err)
