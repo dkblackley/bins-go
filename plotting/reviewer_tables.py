@@ -14,7 +14,7 @@ Tables
       (T1_PICK). No storage filter here: the table has to show where client storage stops paying off.
   1b  Crossover (item 1's fallback): client storage and offline download at ~60% of exact dense (CROSS_FRACTION) on
       8.8M / 25M / 50M / 138M, against the embedding file at each size.
-  2   Matched-quality latency (item 2): MRR@10 = 0.15 / 0.20 / 0.25 / 0.30 on all 6,980 dev queries. Lowest online
+  2   Matched-quality latency (item 2): MRR@10 = 0.15 / 0.20 / 0.25 / 0.30 on all 6,980 dev queries. Lowest
       WAN (the paper's WAN). Shows the achieved MRR@10 with a 95% bootstrap CI over queries, and each Bin row's round count.
   3   Held-out selection and significance on SciFact (item 3). The 300 test queries are split in half. C1-C5
       (select_configs.py, as in the paper) and each protocol's best config are picked on one half and scored on
@@ -28,9 +28,10 @@ Tables
 Selection wherever a fixed MRR@10 appears: frozen_values.matching(). The raw MRR@10 must be within T +/- 0.005, or
 within +/- 0.01 for a method with nothing closer (such a cell is marked *). Never "MRR >= T".
 
-WAN everywhere is the paper's online WAN (wan_time_online). Tiptoe's single-use per-query token is counted in its WAN
-(TIPTOE_TOKEN, as in working_rebuttal.py). The Piano hint refreshes (PILLAR / PACMANN) are not counted in WAN: they
-are their own columns in Table 1, and the detail lines also give the WAN with them amortized in.
+WAN everywhere (r['wan_on']) is the paper's main-text WAN: with WAN_AMORTIZED (on), the online phase plus the Piano
+hint refreshes (PILLAR / PACMANN) amortized per query; WAN_AMORTIZED = False gives the online phase alone
+(wan_time_online). Tiptoe's single-use per-query token is counted in its WAN either way (TIPTOE_TOKEN, as in
+working_rebuttal.py); Coeus has no offline phase. The detail lines give both.
 
 Anything the data doesn't hold is listed at the end with the command that fetches or produces it: items 4 and 7,
 server timings (simulated runs have none), per-query files that aren't synced, and the BM25 ranks for Table 6.
@@ -62,8 +63,10 @@ GB = 2 ** 30          # bytes per "GB": GiB, like every client-storage axis in t
                       # 1e9 gives the reviewer's arithmetic (8.8M x 192 x 4 B = 6.8 GB); with 2**30 it is 6.3 GB
 EMBED_DIM = 192       # the PCA'd e5 embeddings every method and exact dense use
 MIN_MRR = 0.01        # grid-search leftovers below this are ignored (as every fixed-MRR script)
+WAN_AMORTIZED = True  # r['wan_on'] (every pick, table and frontier) = online + hint refreshes per query, as the main text
+WAN_WORD = 'amortized WAN' if WAN_AMORTIZED else 'online WAN'
 TIPTOE_TOKEN = True   # Tiptoe's WAN includes its single-use per-query token (fetched per query, can't be amortized)
-PICK_TIE = 'wan_on'   # ties on the pick key go to the lower online WAN
+PICK_TIE = 'wan_on'   # ties on the pick key go to the lower WAN (WAN_WORD)
 
 # protocol rows: (key, LaTeX label, method, fixed run fields)
 VARIANTS = [
@@ -98,8 +101,6 @@ CROSS_VARIANTS = ['bin1', 'bin2', 'tree', 'pacmann']
 T2_DATASET = 'msmarco'
 T2_TARGETS = [0.15, 0.20, 0.25, 0.30]   # the reviewer's; --scan lists the alternatives
 T2_STORAGE_FILTER = True   # the paper's filter: a config whose client is >= the embedding file is left out
-T2_WAN = 'wan_on'          # --t2-amortized: 'wan_all', every protocol's offline phase amortized per query (Piano hint
-                           # refreshes for PILLAR / PACMANN, the per-query token for Tiptoe; Coeus has none)
 
 # ---- Table 3
 T3_DATASET = 'scifact'
@@ -112,7 +113,7 @@ PERMUTATIONS = 10000    # paired randomization (sign-flip) test
 N_PICKS = 5             # C1..C5
 
 # ---- Table 5
-T5_DATASETS = ['msmarco', 'scifact']
+T5_DATASETS = ['msmarco', 'fever']
 T5_METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']
 T5_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN', 'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
 BUDGET = 50
@@ -170,7 +171,7 @@ def embed_gb(d, bytes_per_dim):
 
 
 def wan_online(r):
-    """the paper's WAN: online phase only; Tiptoe's single-use per-query token counted (TIPTOE_TOKEN)"""
+    """the online phase alone; Tiptoe's single-use per-query token counted (TIPTOE_TOKEN)"""
     w = r.get('wan_time_online', r.get('wan_time'))
     if r['method'] == 'tiptoe' and TIPTOE_TOKEN and num(r.get('offline_wan_time')):
         w += r['offline_wan_time']
@@ -191,7 +192,8 @@ def load():
             for r in rs:
                 cs = r.get('client_storage_mb')
                 r['client_mb'] = cs if num(cs) else r.get('client_storage_mb_reported', math.nan)
-                r['wan_on'] = wan_online(r)
+                r['wan_online'] = wan_online(r)
+                r['wan_on'] = wan_amortized(r) if WAN_AMORTIZED else r['wan_online']
                 r['wan_all'] = wan_amortized(r)
     return nd
 
@@ -427,8 +429,8 @@ def real_timing(r):
 def detail(tag, r, flag=''):
     """one traceable line per picked config"""
     qp = queries_per_preproc(r)
-    return (f"  {tag:<24} MRR {r['mrr']:.4f}{flag:<1} R {r.get('recall', math.nan):.4f}  WAN online {r['wan_on']:.3f}s "
-            f"(+refreshes {r['wan_all']:.3f}s)  client {r['client_mb'] / 1024:.2f} GiB  DB {r['db_size_mb'] / 1024:.2f} GiB  "
+    return (f"  {tag:<24} MRR {r['mrr']:.4f}{flag:<1} R {r.get('recall', math.nan):.4f}  WAN online {r['wan_online']:.3f}s "
+            f"(amortized {r['wan_all']:.3f}s)  client {r['client_mb'] / 1024:.2f} GiB  DB {r['db_size_mb'] / 1024:.2f} GiB  "
             f"offline {r.get('preproc_kb', math.nan) / 1024:.1f} MB/q  q/preproc {f(qp, 0)}  rounds "
             f"{r.get('pir_rounds')}  {r['config']}  [{r['folder']}]")
 
@@ -513,7 +515,9 @@ def table1(nd):
         print(latex(f'Cost of every protocol at matched MRR@10 on {DATASET_LABELS.get(d, d)}. Offline download = one '
                     'full preprocessing (Piano streams the whole server DB); queries per preproc. = queries served per '
                     'full preprocessing by the most-refreshed DB, measured over the run; offline MB/query = all '
-                    'preprocessings amortized over the run\'s queries. WAN is the online phase. Best private value '
+                    'preprocessings amortized over the run\'s queries. WAN is ' +
+                    ('the online phase plus the hint refreshes amortized per query' if WAN_AMORTIZED else 'the online phase')
+                    + '. Best private value '
                     'per column in bold.', f'tab:cost-{d}', cols, header, body,
                     notes=['needs \\usepackage{booktabs,makecell}',
                            '* = MRR@10 matched within +/-0.01 (nothing within +/-0.005)',
@@ -687,8 +691,7 @@ def table1c(nd):
 def table2(nd):
     d = T2_DATASET
     section(f'TABLE 2 (item 2): matched-quality latency on {DATASET_LABELS.get(d, d)}')
-    wk = T2_WAN
-    wname = 'online WAN' if wk == 'wan_on' else 'amortized WAN (online + offline phase per query, every protocol)'
+    wk, wname = 'wan_on', WAN_WORD
     print(f'pick: lowest {wname} at T (frozen_values.matching); client-storage filter '
           f'{"on" if T2_STORAGE_FILTER else "off"}; Tiptoe token {"in" if TIPTOE_TOKEN else "not in"} its WAN')
     header = ['& ' + ' & '.join(f'\\multicolumn{{2}}{{c}}{{MRR@10 = {t:.2f}}}' for t in T2_TARGETS),
@@ -719,13 +722,12 @@ def table2(nd):
     for j, t in enumerate(T2_TARGETS):
         for i in best_idx(wans[t]):
             rows[i][1 + 2 * j] = bold(rows[i][1 + 2 * j], True)
-    cap = ('Online WAN latency' if wk == 'wan_on' else
-           "WAN latency with every protocol's offline phase amortized per query (PILLAR / PACMANN hint refreshes, "
-           "Tiptoe's per-query token; Coeus has none)")
+    cap = ("WAN latency with every protocol's offline phase amortized per query (PILLAR / PACMANN hint refreshes, "
+           "Tiptoe's per-query token; Coeus has none)" if WAN_AMORTIZED else 'Online WAN latency')
     print(latex(f'{cap} at matched MRR@10 on {DATASET_LABELS.get(d, d)} (all '
                 f'{max(r["num_queries"] for r in nd["bins"][d]):,} dev queries), the fastest config of each protocol '
                 'whose MRR@10 is within $\\pm$0.005 of the target. The interval is a 95\\% bootstrap CI of the achieved '
-                'MRR@10 over queries. Fastest per target in bold.', 'tab:matched-latency' + ('' if wk == 'wan_on' else '-amortized'),
+                'MRR@10 over queries. Fastest per target in bold.', 'tab:matched-latency',
                 'l' + 'rr' * len(T2_TARGETS), header, rows,
                 notes=['* = matched within +/-0.01 (nothing within +/-0.005)'] + dropped))
     print('\n'.join(lines))
@@ -742,7 +744,7 @@ def table2(nd):
 
 def scan(nd):
     d = T2_DATASET
-    section(f'SCAN: lowest online WAN at every natural MRR@10 on {DATASET_LABELS.get(d, d)} (storage filter '
+    section(f'SCAN: lowest {WAN_WORD} at every natural MRR@10 on {DATASET_LABELS.get(d, d)} (storage filter '
             f'{"on" if T2_STORAGE_FILTER else "off"}); ! = a PILLAR protocol wins')
     keys = [v[0] for v in VARIANTS if variant_runs(nd, v[0], d, T2_STORAGE_FILTER)]
     print('T      ' + ''.join(f'{k:>11}' for k in keys))
@@ -915,7 +917,7 @@ def table5(nd):
             body[i][3] = bold(body[i][3], True)
         print(latex(f'Hypervolume under each protocol\'s own (WAN, MRR@10) frontier on {DATASET_LABELS.get(d, d)}, '
                     f'from {BUDGET} configs drawn at random ({RESAMPLES:,} draws: mean and 95\\% interval). x = log '
-                    f'online WAN scaled to [0, 1] over every protocol\'s configs ({math.exp(lo):.3f}--{math.exp(hi):.2f} '
+                    f'{WAN_WORD} scaled to [0, 1] over every protocol\'s configs ({math.exp(lo):.3f}--{math.exp(hi):.2f} '
                     f's), y = MRR@10 / {ref:.3f} (the higher of exact dense and the best config of any protocol); reference '
                     'point (slowest, 0). Higher is better.',
                     f'tab:hypervolume-{d}', 'lrrrrr',
@@ -1032,12 +1034,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--table', nargs='+', choices=list(TABLES), help='only these tables')
     ap.add_argument('--scan', action='store_true', help='also list who wins at every natural MRR@10')
-    ap.add_argument('--t2-amortized', action='store_true',
-                    help="Table 2: pick and show WAN with every protocol's offline phase amortized per query")
     args = ap.parse_args()
-    global T2_WAN
-    if args.t2_amortized:
-        T2_WAN = 'wan_all'
     g.setup_logging()
     logging.getLogger('load').setLevel(logging.ERROR)
     nd = load()
