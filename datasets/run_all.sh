@@ -300,13 +300,15 @@ submit_dataset() {
             # a postings pass per reordered order (like tree-db) + k-means + BM25 postings: sized from the treedb model,
             # x3 time, at least 48 GB (k-means and the Stage 3 reorder hold msmarco's 8.8M x 192 float embeddings,
             # ~6.8 GB, a few times); measured builds (usage method treeabldb) replace it
-            local aw="${WORKERS:-16}" ae ag am asrc
+            local aw="${WORKERS:-16}" ae ag am asrc ans
+            # keyed by the number of reordered shapes to build: a build of 1 shape says little about one of 5
+            ans=$(DATASET="$d" bash tree_ablation_grid.sh --needs 2>/dev/null | awk '$1 == "order" && $3 != "-"' | wc -l)
             load_usage
-            ae=$(_estimate_resources treeabldb "$d" "W$aw" $(treedb_model "$d" "$aw" | awk '{ g = $1 < 48 ? 48 : $1; print g, $2 * 3 }'))
+            ae=$(_estimate_resources treeabldb "$d" "W${aw}_n$ans" $(treedb_model "$d" "$aw" | awk '{ g = $1 < 48 ? 48 : $1; print g, $2 * 3 }'))
             read -r ag am asrc <<< "$ae"
             ag=$(mem_bucket "$ag"); [[ $ag == over ]] && ag=${MEM_BUCKETS##* }
             am=$(time_bucket "$am")
-            abldb=$(submit "$treedb $embed" --export=ALL,DATASET="$d",WORKERS="$aw",PREP_SCRIPT=datasets/prep_tree_ablation.sh,USAGE_METHOD=treeabldb \
+            abldb=$(submit "$treedb $embed" --export=ALL,DATASET="$d",WORKERS="$aw",PREP_SCRIPT=datasets/prep_tree_ablation.sh,USAGE_METHOD=treeabldb,CFG_TAG="_n$ans" \
                     --partition="$(partition_for "$ag")" --mem="${ag}G" --time="$(slurm_time "$am")" --cpus-per-task="$aw" \
                     --job-name="treeabldb_$d$SFX" datasets/tree_artifacts.slurm)
             echo "  tree-abl-db  $abldb (${ag}G ${am}min, $asrc)"

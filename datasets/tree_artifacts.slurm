@@ -26,7 +26,7 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 mkdir -p logs
 source ./slurm_common.sh
 DATASET="${DATASET:?set DATASET}"
-CFG="W${WORKERS:-${SLURM_CPUS_PER_TASK:-8}}"
+CFG="W${WORKERS:-${SLURM_CPUS_PER_TASK:-8}}${CFG_TAG:-}"   # CFG_TAG: run_all.sh tells tree-abl-db builds apart by shape count
 PREP_SCRIPT="${PREP_SCRIPT:-datasets/prep_tree.sh}"
 USAGE_METHOD="${USAGE_METHOD:-treedb}"
 PEAK="logs/treedb_peak_${SLURM_JOB_ID:-$$}.txt"

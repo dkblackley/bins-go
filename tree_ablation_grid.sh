@@ -33,7 +33,8 @@
 #   fever   the same config:                            WAN 0.40 / 0.46 / 0.56 / 0.92 / 1.41 s, MRR@10 0.47 .. 0.78
 #   scifact B16 r8 s4 q8 c20,   L = 1 2 5 20 80:       WAN 0.256 .. 0.270 s, MRR@10 0.38 .. 0.64 (c clamped at L1/L2)
 #   centroid: G = the tree's B (32 / 16), only the pool varies: c*G = 1k .. 32k docs (msmarco), 256 .. all 5183 (scifact)
-# 30 msmarco + 30 fever + 20 scifact configs.
+# 30 msmarco + 30 fever + 20 scifact configs, plus the block-size sweep (build_treeabl_bsize, ABL_SWEEP=anchor|bsize|all,
+# default all): 58 / 58 / 50 in all.
 
 source "$(dirname "${BASH_SOURCE[0]}")/tree_sweep_grid.sh"
 
@@ -76,12 +77,40 @@ build_treeabl_grid() {   # dataset
         *) return 0 ;;
     esac
     read -r B r s <<< "$shape"
-    for v in $(abl_variants "$d"); do
-        if [[ $(abl_mode "$v") == centroid ]]; then
-            for P in $pools; do add_abl "$d" "$G" 0 "$G" 0 0 $(( (P + G - 1) / G )) "$MQ" "$v"; done
-        else
-            for L in $Ls; do add_abl "$d" "$B" "$r" "$s" "$L" "$q" "$c" "$MQ" "$v"; done
-        fi
+    if [[ "${ABL_SWEEP:-all}" != bsize ]]; then
+        for v in $(abl_variants "$d"); do
+            if [[ $(abl_mode "$v") == centroid ]]; then
+                for P in $pools; do add_abl "$d" "$G" 0 "$G" 0 0 $(( (P + G - 1) / G )) "$MQ" "$v"; done
+            else
+                for L in $Ls; do add_abl "$d" "$B" "$r" "$s" "$L" "$q" "$c" "$MQ" "$v"; done
+            fi
+        done
+    fi
+    [[ "${ABL_SWEEP:-all}" == anchor ]] || build_treeabl_bsize "$d" "$MQ" "$r" "$q"
+}
+
+# Block-size sweep (ABL_SWEEP=bsize|all): does the doc order matter once a block's other docs fill the pool?
+# Tree modes take whole blocks (s = B, c = L), so the pool is L*B docs; per pool size P, B grows and L = P/B shrinks.
+# Random order: the pool is L lexical hits plus random docs. k-means: L hits plus their nearest neighbours. Centroid
+# (G = B, c = P/G groups) fetches the same P docs per query. Within a row all variants have the same shape, so the
+# same Stage 3 cost; Round 1 gets cheaper as L drops. The main order is left out: its s = B shapes are not built
+# (msmarco/fever's main order is corpus order, scifact's needs the collaborator's builder).
+bsize_variants() { [[ -n "${ABL_VARIANTS:-}" ]] && { echo "$ABL_VARIANTS"; return; }; echo "random kmeans centroid kmeans-centroid"; }
+build_treeabl_bsize() {   # dataset max_q r q
+    local d=$1 MQ=$2 r=$3 q=$4 Bs Ps P B v
+    case $d in
+        msmarco|fever) Bs="8 32 128 512"; Ps="1024 4096" ;;
+        scifact)       Bs="4 16 64 256";  Ps="256 1024" ;;
+        *) return 0 ;;
+    esac
+    for v in $(bsize_variants "$d"); do
+        for P in $Ps; do
+            for B in $Bs; do
+                (( P >= B )) || continue
+                if [[ $(abl_mode "$v") == centroid ]]; then add_abl "$d" "$B" 0 "$B" 0 0 $(( P / B )) "$MQ" "$v"
+                else add_abl "$d" "$B" "$r" "$B" $(( P / B )) "$q" $(( P / B )) "$MQ" "$v"; fi
+            done
+        done
     done
 }
 

@@ -25,6 +25,9 @@ Matching: for each WAN target T, a variant's cell is its run with WAN within T +
 50 ms RTT), as in the paper. Recall@10 and candidate recall are those of the same run, not maximised separately.
 MRR@10 / Recall@10 are the metadata's MRR / Recall: for bm25final, its own BM25 top 10 (main.go KeepOwnRanking).
 
+Block-size sweep (ABL_SWEEP=bsize in tree_ablation_grid.sh): a second table per dataset, pool fixed, B grows, whole
+blocks fetched (s = B, c = L). The matched-WAN table above only uses the anchor shape (ANCHOR).
+
 Pass criterion (printed after each table): (1) beats (4) by >= 0.02 MRR@10 at every matched WAN (and kmeans vs
 kmeans-centroid on MS MARCO / FEVER).
 """
@@ -60,6 +63,8 @@ LABELS = {
 # MS MARCO's main grid is not clustered (see the docstring): say so in its row
 LABEL_OVERRIDE = {('msmarco', 'clustered'): '(1) Tree, main-grid blocks (corpus order)',
                   ('fever', 'clustered'): '(1) Tree, main-grid blocks (corpus order)'}
+# the matched-WAN table's shape (B, s) and centroid group size; the block-size sweep (s = B) has its own table
+ANCHOR = {'msmarco': (32, 8, 32), 'fever': (32, 8, 32), 'scifact': (16, 4, 16)}
 PASS_PAIRS = [('clustered', 'centroid'), ('kmeans', 'kmeans-centroid')]
 PASS_MARGIN = 0.02
 
@@ -141,6 +146,57 @@ def table(ds, runs, targets, tol, how):
     print()
 
 
+def is_anchor(ds, r):
+    B, s, G = ANCHOR.get(ds, (None, None, None))
+    if B is None:
+        return True
+    return r['b'] == G if r.get('tree_mode') == 'centroid' else (r['b'], r['s']) == (B, s)
+
+
+def is_bsize(r):
+    """A run of the block-size sweep: whole blocks into the pool (s = B, c = L) or a centroid run."""
+    return r.get('tree_mode') == 'centroid' or (r['s'] == r['b'] and r['k_candidates'] == r['L'])
+
+
+def pool_of(r):
+    return r['b'] * (r['k_candidates'] if r.get('tree_mode') == 'centroid' else r['L'])
+
+
+def bsize_table(ds, runs):
+    """Fixed pool P docs per query, B (docs per block) grows: MRR@10 / candidate recall per variant."""
+    runs = [r for r in runs if is_bsize(r) and r['variant'] in VARIANTS]
+    Bs = sorted({r['b'] for r in runs if r.get('tree_mode') != 'centroid'})
+    if not Bs:
+        print(f"% {ds}: no block-size sweep runs yet (ABL_SWEEP=bsize)")
+        return
+    pools = sorted({pool_of(r) for r in runs if r.get('tree_mode') != 'centroid'})
+    cell = {(r['variant'], pool_of(r), r['b']): r for r in runs}
+    lines = [r'\begin{table}[t]', r'\centering\small',
+             rf'\caption{{PILLAR-Tree block-size sweep on {NAMES.get(ds, ds)}: the pool is fixed at $P$ docs per query '
+             r'and the tree fetches whole blocks ($s = B$, $c = L = P/B$), so as $B$ grows fewer blocks are chosen by the '
+             r'lexical tree and more of the pool is their other docs. Centroid: groups of $G = B$ docs, $P/G$ groups. '
+             r'Cells: MRR@10 / candidate recall.}',
+             rf'\label{{tab:tree-bsize-{ds}}}', rf'\begin{{tabular}}{{ll{"c" * len(Bs)}}}', r'\toprule',
+             'Pool & Variant & ' + ' & '.join(f'$B={b}$' for b in Bs) + r' \\', r'\midrule']
+    for P in pools:
+        for v in VARIANTS:
+            if not any((v, P, b) in cell for b in Bs):
+                continue
+            row = [f'{P}', LABELS.get(v, v)]
+            for b in Bs:
+                r = cell.get((v, P, b))
+                row.append('--' if r is None else f"{fmt(r['mrr_reranked'])} / {fmt(r['candidate_recall'], 2)}")
+            lines.append(' & '.join(row) + r' \\')
+        lines.append(r'\midrule' if P != pools[-1] else r'\bottomrule')
+    lines += [r'\end{tabular}', r'\end{table}']
+    print('\n'.join(lines))
+    print(f"% per-query WAN of each cell ({ds}):")
+    for (v, P, b), r in sorted(cell.items(), key=lambda kv: (kv[0][1], VARIANTS.index(kv[0][0]), kv[0][2])):
+        if b in Bs and P in pools:
+            print(f"%   P={P:<5} {v:17} B={b:<4} WAN {r['wan_time']:.3f} s  {describe(r)}  {r['folder']}")
+    print()
+
+
 def coverage(ds, runs):
     print(f"% {ds}: per-query WAN range and best MRR@10 of each variant")
     for v in VARIANTS:
@@ -170,9 +226,11 @@ def main():
     print(f"% tree ablation: {len(runs)} runs from {', '.join(dirs)}")
     for ds in args.datasets:
         ds_runs = [r for r in runs if r['dataset'] == ds]
-        coverage(ds, ds_runs)
+        anchor = [r for r in ds_runs if is_anchor(ds, r)]
+        coverage(ds, anchor)
         if not args.coverage:
-            table(ds, ds_runs, targets.get(ds, []), tols.get(ds, 0.05), args.pick)
+            table(ds, anchor, targets.get(ds, []), tols.get(ds, 0.05), args.pick)
+            bsize_table(ds, ds_runs)
 
 
 if __name__ == '__main__':

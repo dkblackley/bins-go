@@ -495,7 +495,10 @@ python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol
 reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`; `clean_caches.sh` (so every `run_me.sh`) deletes a shape
 there once all of that order's ablation configs have results and none is queued. `check_runs.sh` knows the method as
 `treeabl` (or `tree-abl`). The grid is small on purpose: one config per dataset (msmarco and fever q4 c128, scifact q8 c20)
-with only L varied, and only the pool size for centroid (30 msmarco + 30 fever + 20 scifact configs). A plain `run_me.sh` never
+with only L varied, and only the pool size for centroid (30 msmarco + 30 fever + 20 scifact configs). The block-size
+sweep (`ABL_SWEEP=bsize`, on by default) adds random / k-means / centroid at a fixed pool with whole blocks fetched
+(s = B, c = L = P/B, B = 8..512; scifact 4..256): there the doc order decides what most of the pool is. The table
+script prints it as a second table per dataset. A plain `run_me.sh` never
 submits it; `STAGES="tree-abl-db tree-abl" bash run_me.sh msmarco fever scifact` does (and resubmits crashed ones).
 
 ### 5.6 Old scripts
