@@ -21,8 +21,9 @@ Coeus' numbers:
    and counts (step 1: seeded query ciphertexts, raw 2-prime response
    ciphertexts; step 2: SealPIR with N=2048, logt=15, d=2, 1.5k cuckoo
    buckets, CIPHER_SIZE-byte ciphertexts). Server time is the artifact's own
-   single-machine kernel `matmult/bin/opt2 -r R -c C` (R = ceil(N_docs/8192)
-   response ciphertexts, C = ceil(F/8192) query ciphertexts):
+   single-machine kernel `matmult/bin/opt2 -r R -c C` (R = ceil(N_docs/(3*8192))
+   response ciphertexts: 3 15-bit scores per 46-bit slot, as the artifact's
+   step1/client/split.cpp decodes them; C = ceil(F/8192) query ciphertexts):
      * run DIRECTLY at the real (R, C) when the encoded matrix fits in
        --opt2-direct-max-gb (one 8192x8192 block is 1 GiB of NTT plaintexts),
        e.g. SciFact; otherwise
@@ -81,6 +82,11 @@ S1_PT_NTT_BYTES = S1_N * S1_DATA_PRIMES * 8                      # one NTT plain
 S1_GALOIS_STEPS = 1 + int(math.log2(S1_N // 2))
 S1_GALOIS_BYTES = S1_GALOIS_STEPS * S1_DATA_PRIMES * (S1_N * 3 * 60 // 8 + 64)
 S1_SK_BYTES = S1_N * 3 * 8                                       # secret key (all 3 primes)
+# step1/client/split.cpp decodes every slot of a response into 3 scores (bit_masks 0x7FFF, 0x3FFF8000, 0x1FFFC0000000:
+# 15 bits each out of PLAIN_BIT 46), so one response ciphertext carries 3*8192 document scores (paper: ceil(N/3) rows).
+# Before 2026-12-01 R was ceil(N/8192), 3x too many. Results from then have no CoeusPacking key, and
+# plotting/load_results.py (fix_coeus_packing) corrects their bytes when loading; it leaves CoeusPacking=3 runs alone.
+S1_SCORES_PER_SLOT = 3
 # step 2 (step2/common/globals.h + pir.cpp): SealPIR over SEAL 3.2, N=2048, logt=15, d=2, one 60-bit prime,
 # 1.5k cuckoo buckets, every ciphertext serialised to CIPHER_SIZE bytes.
 S2_CT_BYTES = 32841                              # CIPHER_SIZE
@@ -331,7 +337,7 @@ def opt2_direct(binary, cache, r, c):
 # (R*C: the plaintext products). Real datasets have R = 300-1100, so the per-block slope must be measured over a range
 # of R, not from R = 1 vs 2 (the first grid, before 2026-12-01). R = 16 needs 16 GiB of NTT plaintexts.
 OPT2_GRID = ((1, 1), (2, 1), (4, 1), (8, 1), (16, 1), (1, 2), (4, 2), (8, 2))
-COEUS_TIMING_VERSION = 2   # in metadata; run_coeus.slurm redoes timed results of an older version
+COEUS_TIMING_VERSION = 3   # in metadata; run_coeus.slurm redoes timed results of an older version (3: packed R)
 
 
 def calibrate_opt2(binary, cache, grid=OPT2_GRID, reps=1):
@@ -357,7 +363,7 @@ def calibrate_opt2(binary, cache, grid=OPT2_GRID, reps=1):
 
 
 def coeus_cost(n_docs, features, k):
-    R = math.ceil(n_docs / S1_N)        # response ciphertexts (8192 scores each)
+    R = math.ceil(n_docs / (S1_N * S1_SCORES_PER_SLOT))   # response ciphertexts (3*8192 scores each)
     C = math.ceil(features / S1_N)      # query ciphertexts (8192 keywords each)
     buckets = math.ceil(S2_BUCKET_FACTOR * k)
     s1_up, s1_down = C * S1_QUERY_CT_BYTES, R * S1_RESP_CT_BYTES
@@ -477,7 +483,7 @@ def main():
         "TotalWANTime": n_q * common.net_time(cost["per_query"], 2, 400, 0.05),
         "CoeusFeatures": args.features, "CoeusKeywordsUsed": len(term_id),
         **({"CoeusBM25k1": args.bm25_k1, "CoeusBM25b": args.bm25_b} if args.tf == "bm25" else {}),
-        "CoeusR": cost["R"], "CoeusC": cost["C"], "CoeusBuckets": cost["buckets"],
+        "CoeusR": cost["R"], "CoeusPacking": S1_SCORES_PER_SLOT, "CoeusC": cost["C"], "CoeusBuckets": cost["buckets"],
         "CoeusStep1UpBytes": cost["s1_up"], "CoeusStep1DownBytes": cost["s1_down"],
         "CoeusStep2UpBytes": cost["s2_up"], "CoeusStep2DownBytes": cost["s2_down"],
         "CoeusSetupUploadMB": cost["setup_upload"] / 2**20,

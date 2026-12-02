@@ -69,8 +69,8 @@ COEUS_OPT2_BIN="${COEUS_OPT2_BIN:-$HOME/opt/src/Coeus_artifact/matmult/bin/opt2}
 RESULTS_ROOT="${RESULTS_ROOT:-/scratch/dblackle/results}"
 # coeus_done <folder>: has a result (with COEUS_TIMING=1: one with server time)
 coeus_done() {
-    # (timed = has TotalAnswerTime and CoeusTimingVersion >= 2: version 1 fitted opt2 on R <= 2 only, see run_coeus.py)
-    python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1]+"/metadata.json")); sys.exit(0 if sys.argv[2]!="1" or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 2) else 1)' "$1" "$COEUS_TIMING" 2>/dev/null
+    # (timed = has TotalAnswerTime and CoeusTimingVersion >= 3: version 1 fitted opt2 on R <= 2 only, version 2 used R = ceil(N/8192) instead of ceil(N/(3*8192)), see run_coeus.py)
+    python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1]+"/metadata.json")); sys.exit(0 if sys.argv[2]!="1" or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 3) else 1)' "$1" "$COEUS_TIMING" 2>/dev/null
 }
 if [[ "${1:-}" == "--missing" ]]; then
     # configs still to do; run_all.sh skips the stage when 0. A config whose F is past the vocabulary writes nothing by
@@ -93,7 +93,7 @@ for d, k, f, tf in cfgs:
 n = 0
 for d, k, f, tf in cfgs:
     m = meta(d, k, f, tf)
-    if m and (not timing or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 2)):
+    if m and (not timing or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 3)):
         continue
     if not m and vocab.get((d, k, tf), 1 << 60) <= int(f) - 8192:
         continue

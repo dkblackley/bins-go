@@ -551,12 +551,47 @@ def parse_tiptoe(folder, meta):
     return run
 
 
+COEUS_RESP_CT_BYTES = 8192 * 2 * 2 * 8   # one step-1 response ciphertext (run_coeus.py S1_RESP_CT_BYTES)
+COEUS_SCORES_PER_SLOT = 3
+
+
+def fix_coeus_packing(folder, meta):
+    """
+    run_coeus.py sizes step 1's download as R = ceil(N/8192) response ciphertexts, but Coeus packs 3 15-bit scores into
+    each 46-bit slot (artifact step1/client/split.cpp, bit_masks; paper: ceil(N/3) matrix rows), so the real R is
+    ceil(N/(3*8192)). That equals ceil(CoeusR/3) exactly for every N, so the bytes, the LAN/WAN times (linear in bytes)
+    and the server DB size are corrected here from CoeusR. MRR/Recall, upload, step 2 and client storage don't depend
+    on R. TotalAnswerTime (opt2 at the old R, about 3x too high) is NOT corrected: Coeus server time isn't plotted.
+    Returns a corrected copy of meta (meta itself if it has no CoeusR).
+    """
+    r_old = read_float(meta, 'CoeusR')
+    n = read_float(meta, 'NumQueries')
+    if math.isnan(r_old) or not n > 0 or int(meta.get('CoeusPacking', 1)) == COEUS_SCORES_PER_SLOT:
+        if math.isnan(r_old):
+            log.warning("%s: no CoeusR, step-1 download left uncorrected (3x too big)", folder)
+        return meta
+    r_old = int(r_old)
+    r_new = math.ceil(r_old / COEUS_SCORES_PER_SLOT)
+    saved = (r_old - r_new) * COEUS_RESP_CT_BYTES   # bytes per query
+    fixed = dict(meta)
+    fixed['CoeusR'] = r_new
+    fixed['CoeusPacking'] = COEUS_SCORES_PER_SLOT
+    fixed['CoeusStep1DownBytes'] = r_new * COEUS_RESP_CT_BYTES
+    fixed['CommCostPerBatchKB'] = read_float(meta, 'CommCostPerBatchKB') - saved / 1024
+    fixed['TotalByteSent'] = read_float(meta, 'TotalByteSent') - saved * n
+    fixed['TotalLANTime'] = read_seconds(meta, 'TotalLANTime') - n * saved * 8 / 1000e6   # common.net_time(.., 1000, ..)
+    fixed['TotalWANTime'] = read_seconds(meta, 'TotalWANTime') - n * saved * 8 / 400e6    # common.net_time(.., 400, ..)
+    fixed['DBSizeInBytesMB'] = read_float(meta, 'DBSizeInBytesMB') * r_new / r_old
+    return fixed
+
+
 def parse_coeus(folder, meta):
     name = COEUS_NAME.match(folder)
     if not name:
         if "k100" not in folder:
             log.warning("%s: doesn't match coeus_<dataset>_k<K>_f<F>, skipping", folder)
         return None
+    meta = fix_coeus_packing(folder, meta)
     run = parse_common(folder, meta, 'coeus')
     if run is None:
         return None
