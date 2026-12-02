@@ -11,7 +11,7 @@ Tables
   1   Symmetric cost table (item 1). Every protocol at one MRR@10 (T1_TARGETS: the reviewer's 0.25 / 0.30 on MS MARCO
       8.8M; v2 138M can't get there, since exact dense itself is 0.136, so 0.08 is ~60% of dense), plus "download
       all embeddings, search locally" in float32 and int8. Pick: the smallest client among the configs at T
-      (T1_PICK). No storage filter here: the table has to show where client storage stops paying off.
+      (T1_PICK), with the paper's client-storage filter (T1_STORAGE_FILTER, on: client below the embedding file).
   1b  Crossover (item 1's fallback): client storage and offline download at ~60% of exact dense (CROSS_FRACTION) on
       8.8M / 25M / 50M / 138M, against the embedding file at each size.
   2   Matched-quality latency (item 2): MRR@10 = 0.15 / 0.20 / 0.25 / 0.30 on all 6,980 dev queries. Lowest
@@ -86,6 +86,7 @@ DOC_COUNTS_FALLBACK = {'msmarco': 8_841_823, 'msmarco-v2-25m': 25_000_000, 'msma
 # ---- Table 1
 T1_TARGETS = {'msmarco': [0.25, 0.30], 'msmarco-v2': [0.08]}
 T1_PICK = 'client_mb'   # 'client_mb': the smallest client at T (the table's point); 'wan_on': the fastest, as Table 2
+T1_STORAGE_FILTER = True   # the paper's filter (as Table 2): a config whose client is >= the embedding file is left out
 T1_PREFER_REAL = True   # among the configs at T, only those with real timings (load_results REAL_TIMINGS) when any has
 
 # ---- Table 1c: the same picks with every embedding stored as int8 (estimated, see int8_estimate)
@@ -474,7 +475,7 @@ def t1_pick(runs, t):
 def table1(nd):
     section('TABLE 1 (item 1): symmetric cost table at one MRR@10 per block')
     print(f"pick: lowest {T1_PICK} among the configs at T (frozen_values.matching)"
-          f"{', preferring configs with a real run' if T1_PREFER_REAL else ''}, no client-storage filter; "
+          f"{', preferring configs with a real run' if T1_PREFER_REAL else ''}, {'client-storage filter on' if T1_STORAGE_FILTER else 'no client-storage filter'}; "
           f"GB = {'GiB' if GB == 2 ** 30 else '1e9 B'}")
     cols = 'l' + 'r' * 11
     header = ['Protocol & MRR@10 & \\makecell{Offline\\\\download (GB)} & \\makecell{Preproc.\\\\time (s)} & '
@@ -489,7 +490,7 @@ def table1(nd):
                                                         if dm else '')))
             rows, vals = [], []
             for key, label, _, _ in VARIANTS:
-                runs = variant_runs(nd, key, d, filt=False)
+                runs = variant_runs(nd, key, d, filt=T1_STORAGE_FILTER)
                 if not runs:
                     continue
                 r, flag = t1_pick(runs, t)
@@ -648,7 +649,7 @@ def table1c(nd):
             for key, label, m, _ in VARIANTS:
                 if m in ('tiptoe', 'coeus'):
                     continue
-                runs = variant_runs(nd, key, d, filt=False)
+                runs = variant_runs(nd, key, d, filt=T1_STORAGE_FILTER)
                 if not runs:
                     continue
                 r, flag = t1_pick(runs, t)
