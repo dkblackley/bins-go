@@ -1,6 +1,6 @@
 """
 Tree ablation table (reviewer item 4): MRR@10, Recall@10 and candidate-pool recall of each PILLAR-Tree variant at
-matched WAN latency, on MS MARCO and SciFact, as a LaTeX (booktabs) table per dataset with the config and folder
+matched WAN latency, on MS MARCO, FEVER and SciFact, as a LaTeX (booktabs) table per dataset with the config and folder
 behind every cell listed under it.
 
     python tree_ablation_table.py
@@ -12,8 +12,8 @@ behind every cell listed under it.
 Runs: the treeabl_* folders (tree_ablation_grid.sh, load_results.load_tree_ablation), from g.SIMULATED_RESULTS_DIRS
 unless --results is given. Variants (rows):
   clustered         (1) the tree on the main grid's doc order. SciFact: the collaborator's clustered order.
-                    MS MARCO: the main grid runs the generic layout (data/msmarco_tree), i.e. CORPUS order.
-  kmeans            (1') MS MARCO only: the tree on a two-level k-means doc order (tree/make_doc_order.py)
+                    MS MARCO / FEVER: the main grid runs the generic layout (data/<ds>_tree), i.e. CORPUS order.
+  kmeans            (1') MS MARCO / FEVER only: the tree on a two-level k-means doc order (tree/make_doc_order.py)
   random            (2) the tree on a uniformly random doc order
   bm25final         (3) same fetches as (1), candidates ranked by exact BM25 of the whole query instead of cosine
   centroid          (4) no lexical tree: Stage 3 PIR of the groups of B consecutive docs whose centroids are nearest
@@ -26,7 +26,7 @@ Matching: for each WAN target T, a variant's cell is its run with WAN within T +
 MRR@10 / Recall@10 are the metadata's MRR / Recall: for bm25final, its own BM25 top 10 (main.go KeepOwnRanking).
 
 Pass criterion (printed after each table): (1) beats (4) by >= 0.02 MRR@10 at every matched WAN (and kmeans vs
-kmeans-centroid on MS MARCO).
+kmeans-centroid on MS MARCO / FEVER).
 """
 
 import argparse
@@ -40,12 +40,13 @@ import load_results
 
 log = logging.getLogger('tree_ablation')
 
-DATASETS = ['msmarco', 'scifact']
-NAMES = {'msmarco': 'MS MARCO (8.8M passages, 6,980 dev queries)', 'scifact': 'SciFact (5,183 docs, 300 test queries)'}
+DATASETS = ['msmarco', 'fever', 'scifact']
+NAMES = {'msmarco': 'MS MARCO (8.8M passages, 6,980 dev queries)', 'fever': 'FEVER (5.4M docs, 6,666 test queries)',
+         'scifact': 'SciFact (5,183 docs, 300 test queries)'}
 # default WAN targets (s per query) and window half-widths. MS MARCO's tree spans ~0.31-1.5 s; SciFact's only
 # 0.25-0.28 s (5 rounds x 50 ms dominate), so its window is narrow.
-WAN_TARGETS = {'msmarco': [0.40, 0.80, 1.15], 'scifact': [0.26, 0.27]}
-WAN_TOL = {'msmarco': 0.05, 'scifact': 0.005}
+WAN_TARGETS = {'msmarco': [0.40, 0.80, 1.15], 'fever': [0.45, 0.92, 1.40], 'scifact': [0.26, 0.27]}
+WAN_TOL = {'msmarco': 0.05, 'fever': 0.05, 'scifact': 0.005}
 VARIANTS = ['clustered', 'kmeans', 'random', 'bm25final', 'kmeans-bm25final', 'centroid', 'kmeans-centroid']
 LABELS = {
     'clustered': '(1) Tree, clustered blocks',
@@ -57,7 +58,8 @@ LABELS = {
     'kmeans-centroid': "(4') Centroids only, k-means",
 }
 # MS MARCO's main grid is not clustered (see the docstring): say so in its row
-LABEL_OVERRIDE = {('msmarco', 'clustered'): '(1) Tree, main-grid blocks (corpus order)'}
+LABEL_OVERRIDE = {('msmarco', 'clustered'): '(1) Tree, main-grid blocks (corpus order)',
+                  ('fever', 'clustered'): '(1) Tree, main-grid blocks (corpus order)'}
 PASS_PAIRS = [('clustered', 'centroid'), ('kmeans', 'kmeans-centroid')]
 PASS_MARGIN = 0.02
 

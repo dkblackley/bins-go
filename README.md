@@ -470,7 +470,7 @@ Load one tag with `RESULTS_DIR=<root>/<tag> python plotting/main.py`.
 
 ### 5.5b Tree ablation (reviewer item 4): `tree_ablation_grid.sh`
 
-What each part of PILLAR-Tree adds, at equal WAN, on msmarco and scifact. `pir_app -t tree -treeVariant <v>`, where
+What each part of PILLAR-Tree adds, at equal WAN, on msmarco, fever and scifact. `pir_app -t tree -treeVariant <v>`, where
 a variant name is `[order-]mode`:
 
 | variant | what |
@@ -485,7 +485,7 @@ Every tree run now also writes `CandidateRecall` (recall of the pool before the 
 `calcRecall` as `Recall`) and `CandidatePoolSize`. Pipeline:
 
 ```bash
-STAGES="tree-abl-db tree-abl" bash run_sim_noram.sh msmarco scifact   # DRY_RUN=1 first
+STAGES="tree-abl-db tree-abl" bash run_me.sh msmarco fever scifact
 DATASET=msmarco bash tree_ablation_grid.sh --count|--list|--summary|--needs|--missing
 python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol msmarco=0.05]
 ```
@@ -494,9 +494,9 @@ python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol
 (`doc_order.npy`, `index/docmap.bin`, `stage3_doc.npy(.ids)`, `B*_r*_s*/`, `bm25/`). Cuckoo tables of the
 reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`; `clean_caches.sh` (so every `run_me.sh`) deletes a shape
 there once all of that order's ablation configs have results and none is queued. `check_runs.sh` knows the method as
-`treeabl` (or `tree-abl`). The grid is small on purpose: one config per dataset (msmarco q4 c128, scifact q8 c20)
-with only L varied, and only the pool size for centroid (30 msmarco + 20 scifact configs). A plain `run_me.sh` never
-submits it; `STAGES="tree-abl-db tree-abl" bash run_me.sh msmarco scifact` does (and resubmits crashed ones).
+`treeabl` (or `tree-abl`). The grid is small on purpose: one config per dataset (msmarco and fever q4 c128, scifact q8 c20)
+with only L varied, and only the pool size for centroid (30 msmarco + 30 fever + 20 scifact configs). A plain `run_me.sh` never
+submits it; `STAGES="tree-abl-db tree-abl" bash run_me.sh msmarco fever scifact` does (and resubmits crashed ones).
 
 ### 5.6 Old scripts
 

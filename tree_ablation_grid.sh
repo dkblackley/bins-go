@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tree ablation grid (PILLAR reviewer item 4): what each part of PILLAR-Tree adds, at equal WAN latency, on msmarco
-# and scifact. Sourced by run_tree_pir_old.slurm, datasets/run_all.sh (STAGES=tree-abl), datasets/prep_tree_ablation.sh,
+# fever and scifact. Sourced by run_tree_pir_old.slurm, datasets/run_all.sh (STAGES=tree-abl), datasets/prep_tree_ablation.sh,
 # check_runs.sh and clean_caches.sh; plotting/tree_ablation_table.py makes the LaTeX table from the results.
 #
 #   DATASET=msmarco bash tree_ablation_grid.sh --count|--list|--plan|--summary|--missing|--needs
@@ -30,18 +30,20 @@
 # a 5-point latency curve to match at (main-grid numbers of the same configs, simulated):
 #   msmarco B32 r32 s8 q4 c128, L = 16 32 100 400 800: WAN 0.38 / 0.42 / 0.50 / 0.79 / 1.15 s, MRR@10 0.17 .. 0.295
 #                     (L16 runs with c64: c is clamped to L*B/s)
+#   fever   the same config:                            WAN 0.40 / 0.46 / 0.56 / 0.92 / 1.41 s, MRR@10 0.47 .. 0.78
 #   scifact B16 r8 s4 q8 c20,   L = 1 2 5 20 80:       WAN 0.256 .. 0.270 s, MRR@10 0.38 .. 0.64 (c clamped at L1/L2)
 #   centroid: G = the tree's B (32 / 16), only the pool varies: c*G = 1k .. 32k docs (msmarco), 256 .. all 5183 (scifact)
-# 30 msmarco + 20 scifact configs.
+# 30 msmarco + 30 fever + 20 scifact configs.
 
 source "$(dirname "${BASH_SOURCE[0]}")/tree_sweep_grid.sh"
 
-ABL_DATASETS="msmarco scifact"
+ABL_DATASETS="msmarco fever scifact"
 abl_variants() {   # dataset -> the variants of its sweep
     if [[ -n "${ABL_VARIANTS:-}" ]]; then echo "$ABL_VARIANTS"; return; fi
     case $1 in
         # kmeans + kmeans-centroid: msmarco's main order is corpus order, so these are its truly clustered pair
-        msmarco) echo "clustered random bm25final centroid kmeans kmeans-centroid" ;;
+        # (fever: the same, its data/fever_tree layout is corpus order too)
+        msmarco|fever) echo "clustered random bm25final centroid kmeans kmeans-centroid" ;;
         scifact) echo "clustered random bm25final centroid" ;;
     esac
 }
@@ -66,7 +68,8 @@ build_treeabl_grid() {   # dataset
     local d=$1 MQ shape pools v B r s q c L G P Ls
     case $d in
         # shape "B r s", the fixed q and c, the L values; centroid group size G and pools (docs fetched)
-        msmarco) MQ=6980; shape="32 32 8"; q=4; c=128; Ls="16 32 100 400 800"
+        msmarco|fever)
+                 MQ=$([[ $d == fever ]] && echo 6666 || echo 6980); shape="32 32 8"; q=4; c=128; Ls="16 32 100 400 800"
                  G=32; pools="1024 4096 8192 16384 32768" ;;
         scifact) MQ=300;  shape="16 8 4";  q=8; c=20;  Ls="1 2 5 20 80"
                  G=16; pools="256 1024 2048 4096 5184" ;;   # 5184 >= 5183 docs: the whole corpus
