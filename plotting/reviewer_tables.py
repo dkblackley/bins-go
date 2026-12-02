@@ -98,6 +98,8 @@ CROSS_VARIANTS = ['bin1', 'bin2', 'tree', 'pacmann']
 T2_DATASET = 'msmarco'
 T2_TARGETS = [0.15, 0.20, 0.25, 0.30]   # the reviewer's; --scan lists the alternatives
 T2_STORAGE_FILTER = True   # the paper's filter: a config whose client is >= the embedding file is left out
+T2_WAN = 'wan_on'          # --t2-amortized: 'wan_all', every protocol's offline phase amortized per query (Piano hint
+                           # refreshes for PILLAR / PACMANN, the per-query token for Tiptoe; Coeus has none)
 
 # ---- Table 3
 T3_DATASET = 'scifact'
@@ -685,7 +687,9 @@ def table1c(nd):
 def table2(nd):
     d = T2_DATASET
     section(f'TABLE 2 (item 2): matched-quality latency on {DATASET_LABELS.get(d, d)}')
-    print(f'pick: lowest online WAN at T (frozen_values.matching); client-storage filter '
+    wk = T2_WAN
+    wname = 'online WAN' if wk == 'wan_on' else 'amortized WAN (online + offline phase per query, every protocol)'
+    print(f'pick: lowest {wname} at T (frozen_values.matching); client-storage filter '
           f'{"on" if T2_STORAGE_FILTER else "off"}; Tiptoe token {"in" if TIPTOE_TOKEN else "not in"} its WAN')
     header = ['& ' + ' & '.join(f'\\multicolumn{{2}}{{c}}{{MRR@10 = {t:.2f}}}' for t in T2_TARGETS),
               ' '.join(f'\\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}' for i in range(len(T2_TARGETS))),
@@ -694,7 +698,7 @@ def table2(nd):
     keys = []
     for key in [v[0] for v in VARIANTS]:
         runs = variant_runs(nd, key, d, T2_STORAGE_FILTER)
-        if not any(pick(runs, t)[0] for t in T2_TARGETS):
+        if not any(pick(runs, t, wk)[0] for t in T2_TARGETS):
             if runs or variant_runs(nd, key, d, False):
                 dropped.append(f'{VAR[key][1]}: no config at any of these MRR@10 values'
                                + (' with client storage below the embedding file' if T2_STORAGE_FILTER else ''))
@@ -702,27 +706,30 @@ def table2(nd):
         keys.append(key)
         cells = [VAR[key][1]]
         for t in T2_TARGETS:
-            r, flag = pick(runs, t, 'wan_on')
-            wans[t].append(r['wan_on'] if r else None)
+            r, flag = pick(runs, t, wk)
+            wans[t].append(r[wk] if r else None)
             if r is None:
                 cells += ['n/a', '--']
                 continue
             c = mrr_ci(r)
-            cells += [f"{f_s(r['wan_on'])} ({int(r['pir_rounds'])})", (f"{r['mrr']:.3f}{flag} [{c[1]:.3f}, {c[2]:.3f}]" if c
+            cells += [f"{f_s(r[wk])} ({int(r['pir_rounds'])})", (f"{r['mrr']:.3f}{flag} [{c[1]:.3f}, {c[2]:.3f}]" if c
                                           else f"{r['mrr']:.3f}{flag} [CI: rsync]")]
             lines.append(detail(f'T={t:.2f} {key}', r, flag))
         rows.append(cells)
     for j, t in enumerate(T2_TARGETS):
         for i in best_idx(wans[t]):
             rows[i][1 + 2 * j] = bold(rows[i][1 + 2 * j], True)
-    print(latex(f'Online WAN latency at matched MRR@10 on {DATASET_LABELS.get(d, d)} (all '
+    cap = ('Online WAN latency' if wk == 'wan_on' else
+           "WAN latency with every protocol's offline phase amortized per query (PILLAR / PACMANN hint refreshes, "
+           "Tiptoe's per-query token; Coeus has none)")
+    print(latex(f'{cap} at matched MRR@10 on {DATASET_LABELS.get(d, d)} (all '
                 f'{max(r["num_queries"] for r in nd["bins"][d]):,} dev queries), the fastest config of each protocol '
                 'whose MRR@10 is within $\\pm$0.005 of the target. The interval is a 95\\% bootstrap CI of the achieved '
-                'MRR@10 over queries. Fastest per target in bold.', 'tab:matched-latency',
+                'MRR@10 over queries. Fastest per target in bold.', 'tab:matched-latency' + ('' if wk == 'wan_on' else '-amortized'),
                 'l' + 'rr' * len(T2_TARGETS), header, rows,
                 notes=['* = matched within +/-0.01 (nothing within +/-0.005)'] + dropped))
     print('\n'.join(lines))
-    print('\nwho wins (lowest online WAN) at each target:')
+    print(f'\nwho wins (lowest {wname}) at each target:')
     for t in T2_TARGETS:
         ws = [(w, k) for w, k in zip(wans[t], keys) if num(w)]
         if ws:
@@ -1025,7 +1032,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--table', nargs='+', choices=list(TABLES), help='only these tables')
     ap.add_argument('--scan', action='store_true', help='also list who wins at every natural MRR@10')
+    ap.add_argument('--t2-amortized', action='store_true',
+                    help="Table 2: pick and show WAN with every protocol's offline phase amortized per query")
     args = ap.parse_args()
+    global T2_WAN
+    if args.t2_amortized:
+        T2_WAN = 'wan_all'
     g.setup_logging()
     logging.getLogger('load').setLevel(logging.ERROR)
     nd = load()
