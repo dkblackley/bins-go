@@ -83,17 +83,7 @@ DOC_COUNTS_FALLBACK = {'msmarco': 8_841_823, 'msmarco-v2-25m': 25_000_000, 'msma
 # ---- Table 1
 T1_TARGETS = {'msmarco': [0.25, 0.30], 'msmarco-v2': [0.08]}
 T1_PICK = 'client_mb'   # 'client_mb': the smallest client at T (the table's point); 'wan_on': the fastest, as Table 2
-T1_PREFER_REAL = True   # among the configs at T, only those with a real run (server timings) when there are any
-# where real (non-simulated) runs may hold server timings for the same folder name: the server ms/query and
-# preprocessing-time columns come from there, marked with a dagger
-REAL_DIRS = list(dict.fromkeys(g.REAL_RESULTS_DIRS + g.RESULTS_DIRS))
-# ... and first of all from this snapshot of every real run on hopper (TotalAnswerTime / PreprocessingTime per folder),
-# so nothing has to be synced for them. Refresh (read-only on hopper, ~3,200 runs):
-#   ssh hopper 'cd /scratch/dblackle/results && grep -H -E "\"(NumQueries|TotalAnswerTime|PreprocessingTime|
-#     VecPreprocessingTime|Stage[123]PreprocessingTime|MaintainenceTime|Simulated|MRR|PeakAnonMB)\"" \
-#     bins_vec*_*_k10_*/metadata.json pacmann_*_k10_*/metadata.json tree_grid_*/metadata.json' > real_meta.txt
-# and rebuild the TSV the way its header says.
-REAL_TIMINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'real_timings.tsv')
+T1_PREFER_REAL = True   # among the configs at T, only those with real timings (load_results REAL_TIMINGS) when any has
 
 # ---- Table 1c: the same picks with every embedding stored as int8 (estimated, see int8_estimate)
 INT8_TAG_BYTES = 16   # per-hint bytes that don't shrink with the entry (Piano: an 8-byte tag + an 8-byte index)
@@ -417,44 +407,16 @@ def queries_per_preproc(r):
     return n / max(counts) if counts else None
 
 
-_REAL = {}
-
-
-def real_snapshot():
-    if not _REAL and os.path.exists(REAL_TIMINGS):
-        for line in open(REAL_TIMINGS):
-            p = line.rstrip('\n').split('\t')
-            if line.startswith(('#', 'folder')) or len(p) < 4:
-                continue
-            _REAL[p[0]] = (float(p[2]), float(p[3]))
-    return _REAL
+def has_real_timing(r):
+    """True when the run carries timings from a real run (load_results REAL_TIMINGS, or a real run itself)"""
+    return (r.get('timing_source') == 'real' or r.get('source') == 'real') and num(r.get('total_time'))
 
 
 def real_timing(r):
-    """(compute ms/query, preprocessing s): the run's own when it is a real run, else a real run of the same folder
-    (REAL_TIMINGS snapshot, else REAL_DIRS), else (None, None) (folder noted)"""
-    if r.get('source') == 'real' and num(r.get('total_time')):
+    """(compute ms/query, preprocessing s) from the real run of this config (load_results attaches them, REAL_TIMINGS),
+    or (None, None) with the folder listed under MISSING (it needs a REAL=1 run)"""
+    if has_real_timing(r):
         return r['total_time'] * 1000, r.get('preprocessing_time')
-    if r['folder'] in real_snapshot():
-        return real_snapshot()[r['folder']]
-    for root in REAL_DIRS:
-        p = os.path.join(root, r['folder'], 'metadata.json')
-        if not os.path.exists(p):
-            continue
-        try:
-            m = json.load(open(p))
-        except ValueError:
-            continue
-        if str(m.get('Simulated', '')).lower() == 'true':
-            continue
-        lvl = logging.getLogger('load').level
-        logging.getLogger('load').setLevel(logging.ERROR)
-        try:
-            run = load_results.PARSERS[r['method']](r['folder'], m)
-        finally:
-            logging.getLogger('load').setLevel(lvl)
-        if run and num(run.get('total_time')):
-            return run['total_time'] * 1000, run.get('preprocessing_time')
     if r['method'] in ('bins', 'tree', 'pacmann'):
         NEED_REAL.add((r['dataset'], r['folder']))
     return None, None
@@ -498,7 +460,7 @@ def t1_row(label, r, flag, runs):
 def t1_pick(runs, t):
     """Table 1 / 1c pick: lowest T1_PICK at t, among the configs with a real run when T1_PREFER_REAL and any has one"""
     if T1_PREFER_REAL:
-        real = [r for r in runs if r.get('source') == 'real' or r['folder'] in real_snapshot()]
+        real = [r for r in runs if has_real_timing(r)]
         r, flag = pick(real, t, T1_PICK)
         if r is not None and (flag == '' or pick(runs, t, T1_PICK)[1] == '*'):   # never trade +/-0.005 for +/-0.01
             return r, flag

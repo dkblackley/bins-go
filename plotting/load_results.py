@@ -21,9 +21,18 @@ quality, bytes, LAN/WAN and client storage are the same as a real run's. Sub-fol
 named like h3_lf0.88/ (msmarco-v2's tree runs with other Cuckoo settings) are read too;
 their runs' folder is 'h3_lf0.88/<name>'.
 
-REAL RUNS PER DATASET
----------------------
-On the datasets in g.REAL_DATASETS (default scifact msmarco nq fever) the bins / pacmann / tree runs are read from
+REAL TIMINGS (default)
+----------------------
+Every run is loaded from the simulated results as above. With g.REAL_TIMINGS (default on) its timing keys
+(TIMING_KEYS: total_time, preprocessing_time, maintenance_time, rerank_time, graph_generation_time, and their
+_bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS, if that run
+says "Simulated": "false"; run['timing_source'] = 'real'. Nothing else comes from the real run. Configs without one
+keep NaN and are counted in MISSING_REAL_TIMINGS; require_real_timings(runs) raises MissingRealTimings for a table
+that must have them. Tiptoe / Coeus are never touched (quality and communication only).
+
+REAL RUNS PER DATASET (off by default)
+--------------------------------------
+On the datasets in g.REAL_DATASETS (empty by default; e.g. "scifact msmarco nq fever") the bins / pacmann / tree runs are read from
 g.REAL_RESULTS_DIRS (run['source'] = 'real'); a config that has only a simulated run uses that one with
 g.REAL_FALLBACK (default), or is left out (REAL_FALLBACK=0), counted in the log either way. RAGAS scores, which exist
 on the simulated runs only, are copied onto the real runs of the same configs (g.RAGAS_FROM_SIMULATED). Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
@@ -853,6 +862,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     if bad_json or skipped:
         log.warning("%d corrupted, %d skipped: %s", len(bad_json), len(skipped),
                     ', '.join(bad_json + skipped))
+    if g.REAL_TIMINGS and not real_policy:
+        attach_real_timings(nested_data)
     if g.FILTER_CLIENT_STORAGE if filter_client is None else filter_client:
         filter_client_storage(nested_data)
     exclude_client_storage(nested_data)
@@ -863,6 +874,73 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
 
 
 LEFT_OUT_NO_REAL = Counter()   # method/dataset -> configs left out by REAL_DATASETS (simulated run only)
+
+# ---- real timings on simulated runs (g.REAL_TIMINGS)
+TIMING_KEYS = ('total_time', 'preprocessing_time', 'maintenance_time', 'rerank_time', 'graph_generation_time')
+MISSING_REAL_TIMINGS = {}   # 'method/dataset' -> folders with no usable real run (timings NaN)
+
+
+class MissingRealTimings(RuntimeError):
+    pass
+
+
+def is_timing_key(key):
+    return any(key == k or key.startswith(k + '_') for k in TIMING_KEYS)
+
+
+def _real_timing_run(folder, method, real_dirs):
+    """the parsed real run of `folder` (first real dir that has it, "Simulated": "false"), or None"""
+    for d in real_dirs:
+        p = os.path.join(d, folder, 'metadata.json')
+        if not os.path.exists(p):
+            continue
+        try:
+            meta = json.load(open(p))
+        except ValueError:
+            continue
+        if str(meta.get('Simulated', '')).lower() != 'false':   # simulated, or a pre-November run that doesn't say
+            continue
+        run = PARSERS[method](os.path.basename(folder), meta)
+        if run:
+            return run
+    return None
+
+
+def attach_real_timings(nested_data, real_dirs=None):
+    """g.REAL_TIMINGS: copy TIMING_KEYS (and their split keys) from the real run of the same folder onto every
+    simulated bins / pacmann / tree run; run['timing_source'] = 'real'. Fills MISSING_REAL_TIMINGS."""
+    real_dirs = [d for d in (real_dirs or g.REAL_RESULTS_DIRS) if os.path.isdir(d)]
+    MISSING_REAL_TIMINGS.clear()
+    if not real_dirs:
+        log.warning("REAL_TIMINGS: no REAL_RESULTS_DIRS folder (%s), timings stay NaN", ', '.join(g.REAL_RESULTS_DIRS))
+        return
+    runs = [r for m in g.GRID_METHODS for rs in nested_data.get(m, {}).values() for r in rs
+            if r.get('source') == 'simulated']
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        found = list(pool.map(lambda r: _real_timing_run(r['folder'], r['method'], real_dirs), runs))
+    got = Counter()
+    for r, real in zip(runs, found):
+        key = f"{r['method']}/{r['dataset']}"
+        if real is None:
+            MISSING_REAL_TIMINGS.setdefault(key, []).append(r['folder'])
+            continue
+        for k, v in real.items():
+            if is_timing_key(k):
+                r[k] = v if not (isinstance(v, float) and v < 0) else math.nan
+        r['timing_source'] = 'real'
+        got[key] += 1
+    keys = sorted(set(got) | set(MISSING_REAL_TIMINGS))
+    log.info("REAL_TIMINGS: timings from the real runs (%s) for %s", ', '.join(real_dirs),
+             ', '.join(f"{k} {got[k]}/{got[k] + len(MISSING_REAL_TIMINGS.get(k, []))}" for k in keys) or 'no run')
+
+
+def require_real_timings(runs, what=''):
+    """raise MissingRealTimings (listing the folders) unless every run has real timings"""
+    missing = [r['folder'] for r in runs if r.get('method') in g.GRID_METHODS and r.get('timing_source') != 'real'
+               and r.get('source') != 'real']
+    if missing:
+        raise MissingRealTimings(f"{what or 'these runs'}: no real run (needed for compute / preprocessing time) for "
+                                 f"{len(missing)} config(s); run them with REAL=1: " + ', '.join(sorted(missing)))
 
 
 def ragas_from_simulated(nested_data, simulated_dirs):

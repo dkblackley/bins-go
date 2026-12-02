@@ -62,16 +62,23 @@ FALLBACK_TO_SIMULATED = os.environ.get('FALLBACK_TO_SIMULATED', '1') != '0'
 # when a simulated one is missing. EXTRA_RESULTS_DIRS (Tiptoe/Coeus, always simulated) are still read. Overrides
 # FALLBACK_TO_SIMULATED. Every run gets source='simulated'. ONLY_SIMULATED=0 brings the real runs back.
 ONLY_SIMULATED = os.environ.get('ONLY_SIMULATED', '1') != '0'
-# REAL_DATASETS: on these datasets the bins / pacmann / tree runs come from the REAL runs (REAL_RESULTS_DIRS) and from
-# nothing else -- a config with no real run is left out, even if it has a simulated one -- while every other dataset
-# keeps its simulated runs (msmarco-v2 and its 25M / 50M subsets have no real runs). Real runs carry server timings
+# REAL_TIMINGS (on): every run is the SIMULATED run (quality, bytes, WAN, client storage, RAGAS), and only its timing
+# keys -- total_time (TotalAnswerTime), preprocessing_time, maintenance_time, rerank_time, graph_generation_time, and
+# their per-DB splits -- come from the REAL run of the same config in REAL_RESULTS_DIRS (run['timing_source'] =
+# 'real'). Simulated runs record no timings, so a plot or table that uses one gets it from the real sweep; a config
+# with no real run keeps NaN and is listed (load_results.MISSING_REAL_TIMINGS, require_real_timings(), and an error
+# from plot_utils.xy when a timing axis loses runs). Only real runs that say "Simulated": "false" are used (the
+# pre-November ones don't record it). REAL_TIMINGS=0: no real runs read at all.
+REAL_TIMINGS = os.environ.get('REAL_TIMINGS', '1') != '0'
+# REAL_DATASETS (off by default): instead load these datasets' bins / pacmann / tree runs entirely from the REAL runs
+# (REAL_RESULTS_DIRS), every other dataset from the simulated ones (msmarco-v2 and its subsets have no real runs). Real runs carry server timings
 # (TotalAnswerTime, PreprocessingTime); Bin / Tree give the same MRR, bytes and WAN as their simulated runs, PACMANN
 # rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus: real or simulated per run (metadata).
 # REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs live in ../datasets/results, the same
 # folder as on hopper (metadata.json is all the loader needs; query_scores.json for reviewer_tables.py's Table 3):
 #   rsync -am --include='bins_*/' --include='pacmann_*/' --include='tree_*/' --include='*/metadata.json' \
 #     --include='*/query_scores.json' --exclude='*' hopper:/scratch/dblackle/results/ <that folder>/
-REAL_DATASETS = os.environ.get('REAL_DATASETS', 'scifact msmarco nq fever').split()
+REAL_DATASETS = os.environ.get('REAL_DATASETS', '').split()   # e.g. "scifact msmarco nq fever"
 _REAL_DEFAULT = '/scratch/dblackle/results'
 if not os.path.isdir(_REAL_DEFAULT):
     _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results'))

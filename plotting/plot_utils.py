@@ -102,6 +102,7 @@ def keep_improving(runs, y_key):
 def xy(runs, x_key, y_key, only_improving=False, name=''):
     """Sorted x and y lists. Runs missing either value are dropped (and logged)."""
     good = [r for r in runs if is_number(r.get(x_key)) and is_number(r.get(y_key))]
+    _timing_error(runs, (x_key, y_key), name)
     if runs and len(good) < len(runs):
         warn_once("%s: %d of %d runs are missing %s or %s (NaN), dropped",
                   name, len(runs) - len(good), len(runs), x_key, y_key)
@@ -118,9 +119,33 @@ def metrics_with_data(runs_by_method, x_key, y_keys, name=''):
     datasets have no faithfulness / answer_relevancy, so a 2x2 grid of them would be half empty panels."""
     kept = [y for y in y_keys
             if any(is_number(r.get(x_key)) and is_number(r.get(y)) for runs in runs_by_method.values() for r in runs)]
+    for runs in runs_by_method.values():
+        _timing_error(runs, [x_key] + list(y_keys), name)
     if len(kept) < len(y_keys):
         warn_once("%s: no run has %s, panel(s) left out", name, ', '.join(y for y in y_keys if y not in kept))
     return kept
+
+
+def _timing_error(runs, keys, name):
+    """log an error (once per name/key) when a timing key (computation / preprocessing time, which only the real
+    runs have: load_results REAL_TIMINGS) is missing for some of these runs"""
+    import load_results
+    for key in keys:
+        if not load_results.is_timing_key(key):
+            continue
+        missing = [r['folder'] for r in runs if not is_number(r.get(key)) and r.get('method') in g.GRID_METHODS]
+        if missing:
+            warn_once_error("%s: %s needs the real runs, %d config(s) have none (REAL=1 runs needed), e.g. %s",
+                            name, key, len(missing), ', '.join(missing[:3]))
+
+
+_ERRORED = set()
+
+
+def warn_once_error(message, *args):
+    if (message, args[:2]) not in _ERRORED:
+        _ERRORED.add((message, args[:2]))
+        log.error(message, *args)
 
 
 def fit_range(values, pad=0.08):
