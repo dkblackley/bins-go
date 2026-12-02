@@ -5,6 +5,8 @@
 #   ./baselines/setup_baselines.sh tiptoe   # SEAL 4.1.1 + pir_app_tiptoe (pir_app with -tags tiptoe)
 #   ./baselines/setup_baselines.sh coeus    # SEAL 3.5.6 + Coeus' matmult/bin/opt2 benchmark
 #   ./baselines/setup_baselines.sh all
+#   ./baselines/setup_baselines.sh fetch    # only download (git clones + go modules): on the login node, before
+#                                           # `sbatch build_baselines.slurm` builds tiptoe + coeus on an amd compute node
 #
 # Everything goes under $OPT (default ~/opt) and needs no root.
 #
@@ -44,6 +46,15 @@ seal41_env() {
     export CGO_CXXFLAGS="-I$p/include/SEAL-4.1 ${CGO_CXXFLAGS:-}"
     export CGO_LDFLAGS="-L$lib -Wl,-rpath,$lib ${CGO_LDFLAGS:-}"
 }
+
+if [[ "$WHAT" == "fetch" ]]; then   # everything that needs the internet, nothing that compiles
+    [[ -d "$OPT/src/SEAL-4.1.1" ]] || git clone --depth 1 -b v4.1.1 https://github.com/microsoft/SEAL "$OPT/src/SEAL-4.1.1"
+    [[ -d "$OPT/src/SEAL-3.5.6" ]] || git clone --depth 1 -b v3.5.6 https://github.com/microsoft/SEAL "$OPT/src/SEAL-3.5.6"
+    [[ -d "$OPT/src/Coeus_artifact" ]] || git clone --depth 1 https://github.com/ishtiyaque/Coeus_artifact "$OPT/src/Coeus_artifact"
+    go mod download
+    echo "fetched; now: sbatch build_baselines.slurm"
+    exit 0
+fi
 
 if [[ "$WHAT" == "sim" || "$WHAT" == "all" ]]; then
     go build -o simplepir_bench ./cmd/simplepir_bench

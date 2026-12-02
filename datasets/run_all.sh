@@ -19,6 +19,10 @@
 #            run_tiptoe.slurm, or run_tiptoe_msmarco_v2.slurm for msmarco-v2*. Not in the default STAGES.
 #   coeus    Coeus baseline (quality + bytes, no server time) run_coeus.slurm               (after prep)
 #            Not in the default STAGES. Both skip configs that already have a metadata.json.
+#            BASELINES_REAL=1 (what run_me.sh REAL=1 sets): the REAL Tiptoe protocol (pir_app_tiptoe, MODE=real) and
+#            Coeus with its opt2 server time (COEUS_TIMING=1), sized for that; never on msmarco-v2* (days per config).
+#            Needs pir_app_tiptoe and Coeus' opt2 built once: sbatch build_baselines.slurm. A dataset whose configs all
+#            have a (real) result is skipped (the scripts' --missing).
 #   tree-abl-db  tree ablation artifacts: random / k-means doc orders, BM25 postings  datasets/tree_artifacts.slurm
 #                with PREP_SCRIPT=datasets/prep_tree_ablation.sh                    (after tree-db). Not in the default STAGES.
 #   tree-abl     tree ablation grid (tree_ablation_grid.sh: msmarco, scifact)       run_tree_pir_old.slurm (after tree-abl-db)
@@ -379,7 +383,43 @@ submit_dataset() {
         fi
     fi
 
-    if has tiptoe; then
+    local breal="${BASELINES_REAL:-0}"
+    if [[ "$breal" == 1 ]] && { has tiptoe || has coeus; }; then
+        if [[ "$d" == msmarco-v2* ]]; then
+            echo "  tiptoe/coeus  real runs are never queued on $d (days per config); simulated results stay"
+        else
+            local nobin=""
+            has tiptoe && [[ ! -x ./pir_app_tiptoe ]] && nobin+=" ./pir_app_tiptoe"
+            has coeus && [[ ! -x "${COEUS_OPT2_BIN:-$HOME/opt/src/Coeus_artifact/matmult/bin/opt2}" ]] && nobin+=" Coeus' opt2"
+            if [[ -n "$nobin" ]]; then
+                echo "  tiptoe/coeus  NOT queued: missing$nobin (sbatch build_baselines.slurm once, then rerun)"
+                breal=skip
+            fi
+        fi
+    fi
+    if has tiptoe && [[ "$breal" == 1 && "$d" != msmarco-v2* ]]; then
+        # REAL Tiptoe: the kmeans/db stages as below (they skip DBs that exist), then pir_app_tiptoe per config. Each run
+        # builds the SimplePIR hints (unsquished DB ~8 B x docs x 2 x 192, ~2.5x that at peak) and fetches one ~35 MB
+        # token per query: ~3 s/query on scifact (all 1109 queries), more as the hint grows on the big sets (capped at
+        # 1000 queries there, run_tiptoe.slurm MAXQ). Rough first estimates; a timeout shows up as crashed in check_runs.sh.
+        local tk td n miss docs mem t
+        miss=$(env MODE=real TIPTOE_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_tiptoe.slurm --missing 2>/dev/null || echo 1)
+        if [[ "$miss" == 0 ]]; then
+            echo "  tiptoe   every config has a real result, nothing queued"
+        else
+            docs=$(dataset_docs "$d")
+            mem=$(( (8 + docs * 7680 / 1000000000 + 7) / 8 * 8 ))   # GB, rounded up to 8
+            t=0-12:00:00; [[ "$d" == scifact ]] && t=0-03:00:00
+            ttcount() { env MODE=real TIPTOE_DATASETS="$d" TIPTOE_STAGE=$1 SLURM_SUBMIT_DIR="$PWD" bash run_tiptoe.slurm --count 2>/dev/null | grep -oE '^[0-9]+' || echo 0; }
+            tk=$(submit "$embed" --export=ALL,MODE=real,TIPTOE_DATASETS="$d",TIPTOE_STAGE=kmeans --array=0-$(( $(ttcount kmeans) - 1 )) \
+                 --time=0-04:00:00 --job-name="tiptoekm_$d$SFX" run_tiptoe.slurm)
+            td=$(submit "$tk" --export=ALL,MODE=real,TIPTOE_DATASETS="$d",TIPTOE_STAGE=db --array=0-$(( $(ttcount db) - 1 )) \
+                 --time=0-03:00:00 --job-name="tiptoedb_$d$SFX" run_tiptoe.slurm)
+            n=$(ttcount run)
+            echo "  tiptoe   REAL: kmeans $tk, db $td, then $(submit "$td" --export=ALL,MODE=real,TIPTOE_DATASETS="$d",TIPTOE_STAGE=run \
+                 --array=0-$((n - 1))%16 --mem=${mem}G --time=$t --constraint=amd --job-name="tiptoe_$d$SFX" run_tiptoe.slurm) ($miss of $n configs need a real run, ${mem}G, $t each)"
+        fi
+    elif has tiptoe && [[ "$breal" == 0 ]]; then
         # chained stages (each afterok on the one before), so no task holds an allocation waiting on another's lock:
         #   small sets: kmeans (1 per DPC) -> db (1 per DB) -> run (1 per config, simulation only)
         #   msmarco-v2*: kmeans (1 per cluster count) -> run (1 per DB: bundling + its 4 simulations)
@@ -405,7 +445,23 @@ submit_dataset() {
         fi
     fi
 
-    if has coeus; then
+    if has coeus && [[ "$breal" != 0 ]]; then
+        if [[ "$breal" == 1 && "$d" != msmarco-v2* ]]; then
+            # Coeus with server time: same answers/bytes + opt2 (single-threaded, ~16 s per 8192x8192 block). The prep job
+            # also runs the opt2 calibration once; scifact runs opt2 at its real (R, C) (<= 4 GiB of NTT plaintexts).
+            local n miss cprep
+            miss=$(env COEUS_TIMING=1 COEUS_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_coeus.slurm --missing 2>/dev/null || echo 1)
+            if [[ "$miss" == 0 ]]; then
+                echo "  coeus    every config has a result with server time, nothing queued"
+            else
+                n=$(count_of COEUS_DATASETS="$d" run_coeus.slurm)
+                cprep=$(submit "$embed" --export=ALL,COEUS_TIMING=1,COEUS_DATASETS="$d",COEUS_STAGE=prep --array=0 --time=0-04:00:00 --constraint=amd \
+                        --job-name="coeusprep_$d$SFX" run_coeus.slurm)
+                echo "  coeus    REAL (opt2 timing): prep $cprep, then $(submit "$cprep" --export=ALL,COEUS_TIMING=1,COEUS_DATASETS="$d" \
+                     --array=0-$((n - 1)) --time=0-02:00:00 --constraint=amd --job-name="coeus_$d$SFX" run_coeus.slurm) ($miss of $n configs to do)"
+            fi
+        fi
+    elif has coeus; then
         # A prep job tokenises the corpus once (COEUS_STAGE=prep, cached); every F/tf/k config then only builds its
         # postings (~12 B per (doc, term): ~5 GB on msmarco, ~50 GB on msmarco-v2) and fails if the cache is missing.
         local n prep_res=(--time=0-04:00:00) run_res=(--time=0-02:00:00) cprep

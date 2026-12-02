@@ -16,8 +16,12 @@
 # Tiptoe baseline (see baselines/README.md).
 #   MODE=sim (default) baselines/tiptoe/simulate_tiptoe.py: exact quality + exact DB shapes + payload-only bytes,
 #             no server-time benchmark (quality + bytes + LAN/WAN only). No SEAL needed.
-#   MODE=real ./pir_app_tiptoe -t tiptoe, the real upstream protocol (needs `baselines/setup_baselines.sh tiptoe`).
-#             Slow: SimplePIR hint generation over the whole corpus, then a 32 MiB token per query.
+#   MODE=real ./pir_app_tiptoe -t tiptoe, the real upstream protocol with real server/client timings (needs
+#             pir_app_tiptoe: sbatch build_baselines.slurm). Slow: SimplePIR hint generation over the whole corpus, then
+#             a ~35 MiB token per query (~3 s/query on scifact). run_me.sh REAL=1 sets it (via run_all.sh
+#             BASELINES_REAL=1). Same answers as the simulator (checked on scifact, 2026-12-01), so MRR/Recall/bytes
+#             match; it adds TotalAnswerTime and the Tiptoe*Time keys. A simulated result in the folder it writes is
+#             moved to $SIM_ROOT (results_simulated) first, never deleted.
 #
 # Full grid search, nothing trimmed (unlike run_all_simulated.sh, which trims ma/bundle on big datasets locally):
 #   DPC    docs per k-means cluster: fewer, bigger clusters = better recall, bigger download (Tiptoe used ~2500)
@@ -79,6 +83,33 @@ for d in $TIPTOE_DATASETS; do
     done
   done
 done
+# --missing: how many run-stage configs still need a result (in MODE=real: a real one). run_all.sh skips the whole
+# tiptoe stage of a dataset when it is 0, instead of queueing ~70 tasks that would all exit at once.
+if [[ "${1:-}" == "--missing" ]]; then
+    RESULTS_ROOT="${RESULTS_ROOT:-/scratch/dblackle/results}"; DATASET_DIR="${DATASET_DIR:-../../datasets}"
+    for i in "${!DATA_ARR[@]}"; do
+        printf '%s %s %s %s %s %s %s\n' "${DATA_ARR[$i]}" "${DPC_ARR[$i]}" "${MA_ARR[$i]}" "${B_ARR[$i]}" "${H_ARR[$i]}" "${K_ARR[$i]}" "${P_ARR[$i]}"
+    done | python3 -I -c '
+import json, os, sys
+root, ddir, real = sys.argv[1], sys.argv[2], sys.argv[3] == "real"
+miss = set()
+for line in sys.stdin:
+    d, dpc, ma, b, h, k, p = line.split()
+    meta = f"{ddir}/tiptoe/{d}_dpc{dpc}_m{ma}_b{b}/tiptoe_meta.json"
+    if not os.path.exists(meta):
+        miss.add((d, dpc, ma, b, h, k, p)); continue
+    m = json.load(open(meta))
+    c, mu = m["num_clusters"], m["multi_assign"]
+    out = f"{root}/tiptoe_{d}_c{c}_m{mu}_b{b}_h{h}_k{k}" + ("" if p == "fp32" else f"_{p}")
+    try:
+        r = json.load(open(f"{out}/metadata.json"))
+    except (OSError, ValueError):
+        miss.add(out); continue
+    if real and str(r.get("TiptoeSimulated", "false")).lower() == "true":
+        miss.add(out)
+print(len(miss))' "$RESULTS_ROOT" "$DATASET_DIR" "${MODE:-sim}"
+    exit 0
+fi
 if [[ "${1:-}" == "--count" ]]; then
     case $TIPTOE_STAGE in
         kmeans) echo "${#KM_D[@]} kmeans tasks for: $TIPTOE_DATASETS (use --array=0-$(( ${#KM_D[@]} - 1 )))" ;;
@@ -183,9 +214,21 @@ OUT_DIR="${RESULTS_ROOT}/${method}_${dataset}_c${C}_m${MA_USED}_b${bundle}_h${hi
 mkdir -p "$(dirname "$OUT_DIR")"
 exec 8>"${OUT_DIR}.lock"
 flock 8
-if [[ -f "${OUT_DIR}/metadata.json" ]] && python -c "import json,sys; json.load(open(sys.argv[1]))" "${OUT_DIR}/metadata.json" 2>/dev/null; then
+# existing result: "real" (pir_app_tiptoe), "sim" (simulate_tiptoe.py) or "" (none / unreadable)
+have=$(python -c "import json,sys; m=json.load(open(sys.argv[1])); print('sim' if str(m.get('TiptoeSimulated','false')).lower()=='true' else 'real')" "${OUT_DIR}/metadata.json" 2>/dev/null || true)
+if [[ -n "$have" && ( "$MODE" == sim || "$have" == real ) ]]; then
     # several DPC values can give the same cluster count (1 on scifact, the 25196 cap on msmarco-v2); first one wins
-    echo "${OUT_DIR} already has results, skipping"; finished=1; exit 0
+    echo "${OUT_DIR} already has results ($have), skipping"; finished=1; exit 0
+fi
+if [[ "$have" == sim ]]; then
+    # MODE=real over a simulated result: keep the simulated one (and its RAGAS scores) in the simulated root, where
+    # plotting/load_results.py's RAGAS_FROM_SIMULATED looks for it
+    SIM_ROOT="${SIM_ROOT:-/scratch/dblackle/results_simulated}"
+    dest="${SIM_ROOT}/$(basename "$OUT_DIR")"
+    [[ -e "$dest" ]] && dest="${dest}.sim_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p "$SIM_ROOT"
+    echo "moving the simulated result ${OUT_DIR} -> ${dest}"
+    mv "$OUT_DIR" "$dest"
 fi
 mkdir -p "$OUT_DIR"
 

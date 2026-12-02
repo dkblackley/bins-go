@@ -27,8 +27,10 @@ On the datasets in g.REAL_DATASETS (default scifact msmarco nq fever) the bins /
 g.REAL_RESULTS_DIRS (run['source'] = 'real'); a config that has only a simulated run uses that one with
 g.REAL_FALLBACK (default), or is left out (REAL_FALLBACK=0), counted in the log either way. RAGAS scores, which exist
 on the simulated runs only, are copied onto the real runs of the same configs (g.RAGAS_FROM_SIMULATED). Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
-an older version of the method) are never taken as real runs. Tiptoe / Coeus found in a REAL_RESULTS_DIRS folder (on
-hopper they live there) are still marked source = 'simulated': they never are real runs. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
+an older version of the method) are never taken as real runs. Tiptoe / Coeus get their source from the metadata, wherever they
+are stored: 'real' for the real Tiptoe protocol (no TiptoeSimulated) and for Coeus with opt2 server time
+(TotalAnswerTime), from run_me.sh REAL=1; 'simulated' otherwise. The real ones take their RAGAS scores from the
+simulated copy that run_tiptoe.slurm / run_coeus.slurm moved to results_simulated. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
 exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
 
 CURRENT GRID FILTER
@@ -534,7 +536,9 @@ def parse_tiptoe(folder, meta):
                pir_rounds=2,   # ranking round + URL round (the token is fetched offline)
                token_kb=read_float(meta, 'TiptoeTokenKBPerQuery'),
                offline_wan_time=read_seconds(meta, 'TiptoeOfflineWANTime') / run['num_queries'],
-               offline_lan_time=read_seconds(meta, 'TiptoeOfflineLANTime') / run['num_queries'])
+               offline_lan_time=read_seconds(meta, 'TiptoeOfflineLANTime') / run['num_queries'],
+               # real protocol run (pir_app_tiptoe, run_me.sh REAL=1) vs simulate_tiptoe.py, wherever it is stored
+               _source='simulated' if str(meta.get('TiptoeSimulated', 'false')).lower() == 'true' else 'real')
     return run
 
 
@@ -549,7 +553,9 @@ def parse_coeus(folder, meta):
         return None
     f, tf = int(name['f']), name['tf'] or 'raw'
     run.update(method='coeus', dataset=name['dataset'], k=int(name['k']), f=f, tf=tf, config=f'f{f}_tf{tf}',
-               pir_rounds=2)   # encrypted scoring, then metadata PIR
+               pir_rounds=2,   # encrypted scoring, then metadata PIR
+               # with opt2 server time (run_me.sh REAL=1, run_coeus.slurm COEUS_TIMING=1) = a real run
+               _source='real' if 'TotalAnswerTime' in meta else 'simulated')
     return run
 
 
@@ -596,7 +602,7 @@ def _load_folder(folder, candidates):
     for key, value in run.items():
         if isinstance(value, float) and value < 0:
             run[key] = math.nan
-    run.update(folder=folder, source=source, results_dir=results_dir)
+    run.update(folder=folder, source=run.pop('_source', source), results_dir=results_dir)
     return 'ok', run.get('method', method), run
 
 
@@ -784,7 +790,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         for folder in list(candidates):
             name = os.path.basename(folder)
             method = name.split('_', 1)[0]
-            if method not in g.GRID_METHODS:   # Tiptoe / Coeus: always simulated, wherever they are stored
+            if method not in g.GRID_METHODS:   # Tiptoe / Coeus: real or not is read from the metadata (parse_tiptoe /
+                # parse_coeus); real dirs come first, so a real run beats the simulated copy run_*.slurm moved aside
                 candidates[folder] = list(dict.fromkeys((d, 'simulated') for d, _ in candidates[folder]))
                 continue
             want = 'real' if _folder_dataset(name) in g.REAL_DATASETS else 'simulated'

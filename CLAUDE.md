@@ -12,8 +12,10 @@ is the map.
 - Hopper (`ssh hopper`, repo at `/scratch/dblackle/bins-go`) is read-only for agents: read files and logs, run nothing
   (no sbatch/squeue/sacct, no check_runs.sh/run_me.sh/run_all.sh, not even `DRY_RUN=1`), change nothing. Give the user
   the command instead.
-- Baselines measure quality + communication only: never add the server-time benchmarks (`simplepir_bench`,
-  Coeus `opt2`, `--bench-bin`, `--opt2-bin`) back to any script or command.
+- Baselines: the default (simulated) runs measure quality + communication only. Server time comes only from the real
+  runs that `run_me.sh REAL=1` queues (2026-12-01): the real Tiptoe protocol (`run_tiptoe.slurm MODE=real`,
+  `pir_app_tiptoe`) and Coeus with its `opt2` kernel (`run_coeus.slurm COEUS_TIMING=1`), never on msmarco-v2*. Never
+  add `simplepir_bench` / `--bench-bin` back, and keep `--opt2-bin` out of the simulated path.
 - Don't commit `pir_app` (machine-specific rpath).
 
 ## The methods

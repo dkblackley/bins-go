@@ -278,42 +278,74 @@ def run_opt2(binary, r, c):
     return int(m.group(1)) / 1e6
 
 
+class _CacheLock:
+    """flock on <cache>.lock: the config tasks of one array share the cache, and two opt2 runs of the same shape (or two
+    calibrations) at once would waste an hour and race on the JSON. The second task waits, then reads the first's."""
+    def __init__(self, cache):
+        self.path = (cache or "") + ".lock"
+        self.f = None
+
+    def __enter__(self):
+        if self.path != ".lock":
+            import fcntl
+            self.f = open(self.path, "w")
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self.f:
+            self.f.close()
+
+
+def _read_cache(cache):
+    try:
+        return json.load(open(cache)) if cache and os.path.exists(cache) else {}
+    except ValueError:
+        return {}
+
+
+def _write_cache(cache, data):
+    if cache:
+        tmp = f"{cache}.tmp{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, cache)
+
+
 def opt2_direct(binary, cache, r, c):
     """Runs opt2 at the real (R, C) once and caches it (keyed by R,C) next to the calibration."""
-    data = json.load(open(cache)) if cache and os.path.exists(cache) else {}
     key = f"{r}x{c}"
-    if key not in data.get("direct", {}):
+    with _CacheLock(cache):
+        data = _read_cache(cache)
+        if key in data.get("direct", {}):
+            return data["direct"][key]
         t = run_opt2(binary, r, c)
         print(f"  opt2 -r {r} -c {c} (direct): {t:.2f}s", flush=True)
-        if cache:
-            data = json.load(open(cache)) if os.path.exists(cache) else {}
-            data.setdefault("direct", {})[key] = t
-            with open(cache, "w") as f:
-                json.dump(data, f, indent=2)
+        data = _read_cache(cache)
+        data.setdefault("direct", {})[key] = t
+        _write_cache(cache, data)
         return t
-    return data["direct"][key]
 
 
 def calibrate_opt2(binary, cache, grid=((1, 1), (1, 2), (2, 1), (2, 2)), reps=1):
     """Runs Coeus' own single-machine benchmark and fits T(R,C) = a*R*C + b*R + c*C + d (seconds)."""
-    old = json.load(open(cache)) if cache and os.path.exists(cache) else {}
-    if "coef" in old:
-        print(f"opt2 calibration from {cache}: {old['coef']}")
-        return old
-    pts = []
-    for r, c in grid:
-        for _ in range(reps):
-            t = run_opt2(binary, r, c)
-            pts.append((r, c, t))
-            print(f"  opt2 -r {r} -c {c}: {t:.2f}s", flush=True)
-    A = np.array([[r * c, r, c, 1.0] for r, c, _ in pts])
-    y = np.array([t for _, _, t in pts])
-    coef = np.linalg.lstsq(A, y, rcond=None)[0].tolist()
-    cal = {**old, "binary": binary, "points": pts, "coef": coef, "model": "a*R*C + b*R + c*C + d"}
-    if cache:
-        with open(cache, "w") as f:
-            json.dump(cal, f, indent=2)
-    return cal
+    with _CacheLock(cache):
+        old = _read_cache(cache)
+        if "coef" in old:
+            print(f"opt2 calibration from {cache}: {old['coef']}")
+            return old
+        pts = []
+        for r, c in grid:
+            for _ in range(reps):
+                t = run_opt2(binary, r, c)
+                pts.append((r, c, t))
+                print(f"  opt2 -r {r} -c {c}: {t:.2f}s", flush=True)
+        A = np.array([[r * c, r, c, 1.0] for r, c, _ in pts])
+        y = np.array([t for _, _, t in pts])
+        coef = np.linalg.lstsq(A, y, rcond=None)[0].tolist()
+        cal = {**_read_cache(cache), "binary": binary, "points": pts, "coef": coef, "model": "a*R*C + b*R + c*C + d"}
+        _write_cache(cache, cal)
+        return cal
 
 
 def coeus_cost(n_docs, features, k):
@@ -363,11 +395,21 @@ def main():
                     help="fail instead of tokenising if --token-cache has no tokenised corpus (run_coeus.slurm)")
     ap.add_argument("--opt2-bin", default="", help="Coeus_artifact/matmult/bin/opt2, to measure server time")
     ap.add_argument("--opt2-cache", default="", help="JSON cache for the opt2 calibration (default next to the binary)")
+    ap.add_argument("--opt2-calibrate-only", action="store_true",
+                    help="run the opt2 calibration into --opt2-cache and exit (run_coeus.slurm's prep stage, COEUS_TIMING=1)")
     ap.add_argument("--opt2-direct-max-gb", type=float, default=48,
                     help="run opt2 at the real (R, C) when the encoded matrix is at most this big, instead of fitting")
     ap.add_argument("--parallelism", type=int, default=1,
                     help="divide step-1 server time by this many workers (Coeus scales ~linearly, paper Fig. 9)")
     args = ap.parse_args()
+
+    opt2_cache = (args.opt2_cache or os.path.join(os.path.dirname(os.path.abspath(args.opt2_bin)), "opt2_calibration.json")
+                  if args.opt2_bin else "")
+    if args.opt2_calibrate_only:
+        if not args.opt2_bin:
+            raise SystemExit("--opt2-calibrate-only needs --opt2-bin")
+        calibrate_opt2(args.opt2_bin, opt2_cache)
+        return
 
     paths = common.dataset_paths(args.dataset, args.name)
     queries = common.load_queries(paths["queries"])
@@ -439,17 +481,19 @@ def main():
         "CoeusTimeSource": "none",
     }
     if args.opt2_bin:
-        cache = args.opt2_cache or os.path.join(os.path.dirname(os.path.abspath(args.opt2_bin)), "opt2_calibration.json")
         if cost["server_db"] / 2**30 <= args.opt2_direct_max_gb:
-            t_s1 = opt2_direct(args.opt2_bin, cache, cost["R"], cost["C"]) / args.parallelism
+            t1 = opt2_direct(args.opt2_bin, opt2_cache, cost["R"], cost["C"])
             meta["CoeusTimeSource"] = f"opt2 run directly at R={cost['R']} C={cost['C']}"
         else:
-            cal = calibrate_opt2(args.opt2_bin, cache)
+            cal = calibrate_opt2(args.opt2_bin, opt2_cache)
             a, b, c, d = cal["coef"]
-            t_s1 = max(0.0, a * cost["R"] * cost["C"] + b * cost["R"] + c * cost["C"] + d) / args.parallelism
+            t1 = max(0.0, a * cost["R"] * cost["C"] + b * cost["R"] + c * cost["C"] + d)
             meta["CoeusTimeSource"] = f"opt2 fit {cal['model']} coef={cal['coef']}"
+        # opt2 is single-threaded; its R*C blocks are independent, so the step-1 work splits over --parallelism cores
+        t_s1 = t1 / args.parallelism
         meta["TotalAnswerTime"] = f"{t_s1 * n_q:.6f}"
         meta["CoeusStep1SecondsPerQuery"] = f"{t_s1:.6f}"
+        meta["CoeusStep1SingleCoreSecondsPerQuery"] = f"{t1:.6f}"
         meta["CoeusStep2TimeIncluded"] = "false"
     else:
         print("no --opt2-bin: leaving TotalAnswerTime out (plots show NaN for Coeus time)")

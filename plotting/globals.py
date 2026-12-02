@@ -66,7 +66,7 @@ ONLY_SIMULATED = os.environ.get('ONLY_SIMULATED', '1') != '0'
 # nothing else -- a config with no real run is left out, even if it has a simulated one -- while every other dataset
 # keeps its simulated runs (msmarco-v2 and its 25M / 50M subsets have no real runs). Real runs carry server timings
 # (TotalAnswerTime, PreprocessingTime); Bin / Tree give the same MRR, bytes and WAN as their simulated runs, PACMANN
-# rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus are not affected (always simulated).
+# rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus: real or simulated per run (metadata).
 # REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs live in ../datasets/results, the same
 # folder as on hopper (metadata.json is all the loader needs; query_scores.json for reviewer_tables.py's Table 3):
 #   rsync -am --include='bins_*/' --include='pacmann_*/' --include='tree_*/' --include='*/metadata.json' \

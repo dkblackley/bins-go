@@ -218,17 +218,25 @@ for line in open(f"{out}/expected.txt"):
     key = f"{method}_{ds}"
     if key not in files:
         files[key] = open(f"{out}/{key}_not_done.tsv", "w")
-    if os.path.exists(meta) and os.path.getsize(meta) > 0:
+    sim_only = False
+    if os.path.exists(meta) and os.path.getsize(meta) > 0 and method in ("tiptoe", "coeus"):
+        try:
+            m = json.load(open(meta))
+        except Exception:
+            s["done"] += 1; s["bad json"] += 1; files[key].write(f"bad_json\t{folder}\t{' '.join(cfg)}\n"); continue
+        # BASELINES_REAL=1 (run_me.sh REAL=1): a simulated Tiptoe / a Coeus without server time still needs its real run
+        # (real Tiptoe is fp32 only, and msmarco-v2* never gets real baseline runs: those stay simulated by design)
+        sim_only = os.environ.get("BASELINES_REAL") == "1" and not ds.startswith("msmarco-v2") \
+            and not re.search(r"_fp\d+$", folder) and (
+            str(m.get("TiptoeSimulated", "false")).lower() == "true" if method == "tiptoe" else "TotalAnswerTime" not in m)
+    if os.path.exists(meta) and os.path.getsize(meta) > 0 and not sim_only:
         s["done"] += 1
-        if method in ("tiptoe", "coeus"):
-            try:
-                m = json.load(open(meta))
-            except Exception:
-                s["bad json"] += 1; files[key].write(f"bad_json\t{folder}\t{' '.join(cfg)}\n"); continue
-            # simulated Tiptoe and Coeus without server time are what we want (quality + bytes / WAN only)
     elif folder in queued or (method, ds) in blocked:
         s["queued"] += 1
         files[key].write(f"queued\t{folder}\t{' '.join(cfg)}\n")
+    elif sim_only:
+        s["not started"] += 1; s["simulated only"] += 1
+        files[key].write(f"simulated_only\t{folder}\t{' '.join(cfg)}\n")
     elif os.path.isdir(folder):
         s["crashed"] += 1
         files[key].write(f"crashed\t{folder}\t{' '.join(cfg)}\t{last_error(folder)}\n")
@@ -239,6 +247,8 @@ for line in open(f"{out}/expected.txt"):
 print(f"  {'method':8} {'dataset':15} {'expected':>8} {'done':>6} {'queued':>7} {'crashed':>8} {'not started':>12}  notes")
 for (method, ds), s in sorted(stats.items()):
     notes = f"{s['bad json']} bad json" if s["bad json"] else ""
+    if s["simulated only"]:
+        notes += (", " if notes else "") + f"{s['simulated only']} not started = simulated result only (BASELINES_REAL=1)"
     if method == "coeus" and s["not started"]:
         notes += (", " if notes else "") + "F past the vocabulary writes nothing (expected on small sets)"
     if method == "bins" and s["not started"]:
