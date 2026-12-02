@@ -74,6 +74,7 @@ logs/
 Pacmanntemp_doc/
 pacmanntemp_doc_delete/
 cuckoo_cache/
+cuckoo_cache_abl/
 
 # Nextcloud sync conflicts
 *conflicted copy*

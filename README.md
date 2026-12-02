@@ -492,8 +492,11 @@ python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol
 
 `tree-abl-db` (`datasets/prep_tree_ablation.sh` via `tree_artifacts.slurm`) writes `<data>/abl/<order>/`
 (`doc_order.npy`, `index/docmap.bin`, `stage3_doc.npy(.ids)`, `B*_r*_s*/`, `bm25/`). Cuckoo tables of the
-reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`, which `clean_caches.sh` never deletes: remove it by
-hand when the ablation is done. `check_runs.sh` knows the method as `treeabl` (or `tree-abl`).
+reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`; `clean_caches.sh` (so every `run_me.sh`) deletes a shape
+there once all of that order's ablation configs have results and none is queued. `check_runs.sh` knows the method as
+`treeabl` (or `tree-abl`). The grid is small on purpose: one config per dataset (msmarco q4 c128, scifact q8 c20)
+with only L varied, and only the pool size for centroid (30 msmarco + 20 scifact configs). A plain `run_me.sh` never
+submits it; `STAGES="tree-abl-db tree-abl" bash run_me.sh msmarco scifact` does (and resubmits crashed ones).
 
 ### 5.6 Old scripts
 

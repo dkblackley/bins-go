@@ -433,10 +433,9 @@ def parse_tree(folder, meta):
     config = f'b{b}_r{r}_s{s}_L{L}' + (f'_q{q}' if q is not None else '') + (f'_c{c}' if c is not None else '')
     run.update(method='tree', dataset=name['dataset'], k=int(name['k']),
                b=b, r=r, s=s, L=L, q=q, k_candidates=c, config=config)
-    # recall of the candidate pool before the final ranking, and its mean size (NaN for runs before 2026-12-01)
-    run.update(candidate_recall=read_float(meta, 'CandidateRecall'),
-               candidate_pool_size=read_float(meta, 'CandidatePoolSize'))
-    if abl:
+    if abl:   # only ablation runs get these keys, so the main data (tree_grid_* runs) is exactly as before
+        run.update(candidate_recall=read_float(meta, 'CandidateRecall'),   # recall of the pool before the final rank
+                   candidate_pool_size=read_float(meta, 'CandidatePoolSize'))
         run.update(method='treeabl', variant=abl['variant'], tree_mode=meta.get('TreeMode', 'tree'),
                    final_ranker=meta.get('FinalRanker', 'cosine'),
                    centroid_storage_mb=read_float(meta, 'CentroidStorageMB'),

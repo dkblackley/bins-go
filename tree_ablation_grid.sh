@@ -26,11 +26,13 @@
 # Artifacts: <data>/abl/<order>/ (doc_order.npy, index/docmap.bin, stage3_doc.npy, B*_r*_s*/, bm25/), built by
 # datasets/prep_tree_ablation.sh (STAGES=tree-abl-db). Reordered variants' Cuckoo tables: cuckoo_cache_abl/.
 #
-# The sweep spans the main grid's WAN range on the anchor shape, so each variant can be matched at a few WAN values:
-#   msmarco B32 r32 s8: per-query WAN ~0.31 s (q1 L1) .. 0.79 (q4 L400) .. 1.15 (q4 L800); q8 L800 ~1.5 s
-#   scifact B16 r8 s4:  0.25 .. 0.28 s (5 rounds x 50 ms dominate; bytes barely matter)
-#   centroid is 1 round (+ sub-batches on small corpora): pools P = c*G from 256 to 32768 docs (msmarco, up to
-#   ~1.3 s) and 16 to all 5183 docs (scifact).
+# Kept small on purpose: ONE good config per dataset, and only the knob that moves WAN varies, so every variant gets
+# a 5-point latency curve to match at (main-grid numbers of the same configs, simulated):
+#   msmarco B32 r32 s8 q4 c128, L = 16 32 100 400 800: WAN 0.38 / 0.42 / 0.50 / 0.79 / 1.15 s, MRR@10 0.17 .. 0.295
+#                     (L16 runs with c64: c is clamped to L*B/s)
+#   scifact B16 r8 s4 q8 c20,   L = 1 2 5 20 80:       WAN 0.256 .. 0.270 s, MRR@10 0.38 .. 0.64 (c clamped at L1/L2)
+#   centroid: G = the tree's B (32 / 16), only the pool varies: c*G = 1k .. 32k docs (msmarco), 256 .. all 5183 (scifact)
+# 30 msmarco + 20 scifact configs.
 
 source "$(dirname "${BASH_SOURCE[0]}")/tree_sweep_grid.sh"
 
@@ -38,7 +40,8 @@ ABL_DATASETS="msmarco scifact"
 abl_variants() {   # dataset -> the variants of its sweep
     if [[ -n "${ABL_VARIANTS:-}" ]]; then echo "$ABL_VARIANTS"; return; fi
     case $1 in
-        msmarco) echo "clustered random bm25final centroid kmeans kmeans-bm25final kmeans-centroid" ;;
+        # kmeans + kmeans-centroid: msmarco's main order is corpus order, so these are its truly clustered pair
+        msmarco) echo "clustered random bm25final centroid kmeans kmeans-centroid" ;;
         scifact) echo "clustered random bm25final centroid" ;;
     esac
 }
@@ -60,32 +63,21 @@ add_abl() {   # dataset B r s L q c max_q variant (tree modes: c clamped to L*B/
 }
 
 build_treeabl_grid() {   # dataset
-    local d=$1 MQ shape tree_cfgs groups pools v
+    local d=$1 MQ shape pools v B r s q c L G P Ls
     case $d in
-        msmarco)
-            MQ=6980; shape="32 32 8"
-            # q L c: q4 over L (the main grid's oat L line) is the spine, q2 / q6 / q8 fill the band around it
-            tree_cfgs="2 32 128  4 8 32  4 32 128  4 100 128  4 400 128  4 800 128  6 200 128  8 100 128  8 400 128  8 800 128"
-            groups="32 128 512"; pools="256 1024 4096 16384 32768" ;;
-        scifact)
-            MQ=300; shape="16 8 4"
-            tree_cfgs="1 1 1  2 2 4  4 3 4  4 5 8  4 10 8  8 20 8  8 20 20  8 20 80  8 160 20  24 20 20"
-            groups="4 16 64"; pools="16 64 256 1024 4096 5184" ;;   # 5184 >= 5183 docs: the whole corpus
+        # shape "B r s", the fixed q and c, the L values; centroid group size G and pools (docs fetched)
+        msmarco) MQ=6980; shape="32 32 8"; q=4; c=128; Ls="16 32 100 400 800"
+                 G=32; pools="1024 4096 8192 16384 32768" ;;
+        scifact) MQ=300;  shape="16 8 4";  q=8; c=20;  Ls="1 2 5 20 80"
+                 G=16; pools="256 1024 2048 4096 5184" ;;   # 5184 >= 5183 docs: the whole corpus
         *) return 0 ;;
     esac
-    local B r s q L c G P cfg
     read -r B r s <<< "$shape"
     for v in $(abl_variants "$d"); do
         if [[ $(abl_mode "$v") == centroid ]]; then
-            for G in $groups; do for P in $pools; do
-                (( P >= G )) || continue
-                add_abl "$d" "$G" 0 "$G" 0 0 $(( (P + G - 1) / G )) "$MQ" "$v"
-            done; done
+            for P in $pools; do add_abl "$d" "$G" 0 "$G" 0 0 $(( (P + G - 1) / G )) "$MQ" "$v"; done
         else
-            cfg=($tree_cfgs)
-            for (( i = 0; i < ${#cfg[@]}; i += 3 )); do
-                add_abl "$d" "$B" "$r" "$s" "${cfg[i+1]}" "${cfg[i]}" "${cfg[i+2]}" "$MQ" "$v"
-            done
+            for L in $Ls; do add_abl "$d" "$B" "$r" "$s" "$L" "$q" "$c" "$MQ" "$v"; done
         fi
     done
 }

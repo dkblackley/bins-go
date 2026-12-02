@@ -12,8 +12,10 @@
 #    msmarco_original/ (the collaborator's layout) is judged like msmarco. Other folders (scifact's ablation grid/,
 #    old task_*/) are left alone: clean_cuckoo_cache.sh handles those.
 #    The tree ablation (tree_ablation_grid.sh) counts too: a shape stays while a queued / running ablation config on the
-#    main doc order (clustered, bm25final) uses it (an unsubmitted one doesn't keep it: its first job rebuilds it). Its reordered variants' tables are in cuckoo_cache_abl/, never deleted here
-#    (rm -rf cuckoo_cache_abl/<dataset>_<order> by hand once the ablation is done).
+#    main doc order (clustered, bm25final) uses it (an unsubmitted one doesn't keep it: its first job rebuilds it).
+# 1b. Tree ablation Cuckoo cache of the reordered variants, cuckoo_cache_abl/<dataset>_<order>/<shape>/shared/: the
+#    same rule over that order's ablation configs (random, kmeans, *-bm25final on them; centroid uses no tables).
+#    The ablation artifacts themselves (<data>/abl/) are kept.
 # 2. PACMANN graph files, /scratch/$USER/pac/<dataset>_corpus_embed_f32_<N>_192_<m>_neigh<m>_step<s>_k<k>{.ngt,
 #    _graph.npy}: pir_app never reads them back (it rebuilds the graph every run, Pacmann/private-search.go), so they
 #    are deleted unless a pending/running job covers that config. While any pacmann job of the dataset is running,
@@ -87,6 +89,42 @@ for ddir in cuckoo_cache/*/; do
 done
 printf '   tree Cuckoo cache: %d shapes %s, %d kept (configs still to run)\n' "$n_del" \
     "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$n_keep"
+
+# ---- 1b. tree ablation Cuckoo cache (reordered variants)
+a_del=0 a_keep=0
+for ddir in cuckoo_cache_abl/*/; do
+    [[ -d "$ddir" ]] || continue
+    cname=$(basename "$ddir"); order=${cname##*_}; pre=${cname%_*}; d=${pre%_original}
+    if [[ -n "${QBLOCK["treeabl|$d"]:-}" ]]; then
+        echo "   cuckoo_cache_abl/$cname: a queued tree ablation array of $d has configs we can't map, all kept"
+        a_keep=$((a_keep + $(ls -d "$ddir"*/shared 2>/dev/null | wc -l))); continue
+    fi
+    declare -A todo=()
+    tag=$(tree_cuckoo_tag "$d")
+    while read -r _ ds B r s L q c v; do
+        B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}
+        [[ $v == "$order" || $v == "$order-bm25final" ]] || continue
+        name="treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
+        key="B${B}_r${r}_s${s}"
+        if [[ ! -s "$RES/${tag}${name}/metadata.json" || -n "${QNAME[$name]:-}" ]]; then
+            todo[$key]=$(( ${todo[$key]:-0} + 1 ))
+        else
+            todo[$key]=${todo[$key]:-0}
+        fi
+    done < <(DATASET="$d" bash tree_ablation_grid.sh --list 2>/dev/null)
+    for sdir in "$ddir"*/; do
+        sdir=${sdir%/}; shape=$(basename "$sdir")
+        [[ -d "$sdir/shared" ]] || continue
+        if (( ${todo[$shape]:-0} > 0 )); then a_keep=$((a_keep + 1)); continue; fi
+        echo "   $sdir/shared: every ablation config of the shape is finished$([[ -z "${todo[$shape]+x}" ]] && echo " (shape not in the ablation)")"
+        del "$sdir/shared"; a_del=$((a_del + 1))
+        [[ -n "$DO" ]] && rmdir "$sdir" 2>/dev/null
+    done
+    [[ -n "$DO" ]] && rmdir "$ddir" 2>/dev/null
+    unset todo
+done
+printf '   tree ablation Cuckoo cache: %d shapes %s, %d kept (configs still to run)\n' "$a_del" \
+    "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$a_keep"
 
 # ---- 2. PACMANN graph files
 p_del=0 p_keep=0
