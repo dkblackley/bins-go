@@ -327,11 +327,18 @@ def opt2_direct(binary, cache, r, c):
         return t
 
 
-def calibrate_opt2(binary, cache, grid=((1, 1), (1, 2), (2, 1), (2, 2)), reps=1):
+# opt2's cost is ~20 s per query ciphertext (C: the rotations, shared by every row block) plus ~1 s per row block
+# (R*C: the plaintext products). Real datasets have R = 300-1100, so the per-block slope must be measured over a range
+# of R, not from R = 1 vs 2 (the first grid, before 2026-12-01). R = 16 needs 16 GiB of NTT plaintexts.
+OPT2_GRID = ((1, 1), (2, 1), (4, 1), (8, 1), (16, 1), (1, 2), (4, 2), (8, 2))
+COEUS_TIMING_VERSION = 2   # in metadata; run_coeus.slurm redoes timed results of an older version
+
+
+def calibrate_opt2(binary, cache, grid=OPT2_GRID, reps=1):
     """Runs Coeus' own single-machine benchmark and fits T(R,C) = a*R*C + b*R + c*C + d (seconds)."""
     with _CacheLock(cache):
         old = _read_cache(cache)
-        if "coef" in old:
+        if "coef" in old and [list(x) for x in old.get("grid", [])] == [list(x) for x in grid]:
             print(f"opt2 calibration from {cache}: {old['coef']}")
             return old
         pts = []
@@ -343,7 +350,8 @@ def calibrate_opt2(binary, cache, grid=((1, 1), (1, 2), (2, 1), (2, 2)), reps=1)
         A = np.array([[r * c, r, c, 1.0] for r, c, _ in pts])
         y = np.array([t for _, _, t in pts])
         coef = np.linalg.lstsq(A, y, rcond=None)[0].tolist()
-        cal = {**_read_cache(cache), "binary": binary, "points": pts, "coef": coef, "model": "a*R*C + b*R + c*C + d"}
+        cal = {**_read_cache(cache), "binary": binary, "grid": [list(x) for x in grid], "points": pts, "coef": coef,
+               "model": "a*R*C + b*R + c*C + d"}
         _write_cache(cache, cal)
         return cal
 
@@ -495,6 +503,7 @@ def main():
         meta["CoeusStep1SecondsPerQuery"] = f"{t_s1:.6f}"
         meta["CoeusStep1SingleCoreSecondsPerQuery"] = f"{t1:.6f}"
         meta["CoeusStep2TimeIncluded"] = "false"
+        meta["CoeusTimingVersion"] = COEUS_TIMING_VERSION
     else:
         print("no --opt2-bin: leaving TotalAnswerTime out (plots show NaN for Coeus time)")
 

@@ -69,7 +69,8 @@ COEUS_OPT2_BIN="${COEUS_OPT2_BIN:-$HOME/opt/src/Coeus_artifact/matmult/bin/opt2}
 RESULTS_ROOT="${RESULTS_ROOT:-/scratch/dblackle/results}"
 # coeus_done <folder>: has a result (with COEUS_TIMING=1: one with server time)
 coeus_done() {
-    python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1]+"/metadata.json")); sys.exit(0 if sys.argv[2]!="1" or "TotalAnswerTime" in m else 1)' "$1" "$COEUS_TIMING" 2>/dev/null
+    # (timed = has TotalAnswerTime and CoeusTimingVersion >= 2: version 1 fitted opt2 on R <= 2 only, see run_coeus.py)
+    python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1]+"/metadata.json")); sys.exit(0 if sys.argv[2]!="1" or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 2) else 1)' "$1" "$COEUS_TIMING" 2>/dev/null
 }
 if [[ "${1:-}" == "--missing" ]]; then
     # configs still to do; run_all.sh skips the stage when 0. A config whose F is past the vocabulary writes nothing by
@@ -92,7 +93,7 @@ for d, k, f, tf in cfgs:
 n = 0
 for d, k, f, tf in cfgs:
     m = meta(d, k, f, tf)
-    if m and (not timing or "TotalAnswerTime" in m):
+    if m and (not timing or ("TotalAnswerTime" in m and int(m.get("CoeusTimingVersion", 1)) >= 2)):
         continue
     if not m and vocab.get((d, k, tf), 1 << 60) <= int(f) - 8192:
         continue
@@ -132,7 +133,8 @@ if [[ "$COEUS_TIMING" == 1 ]]; then
     [[ -x "$COEUS_OPT2_BIN" ]] || { echo "ERROR: no $COEUS_OPT2_BIN: sbatch build_baselines.slurm first" >&2; exit 1; }
     # opt2 at the real (R, C) needs ~1 GiB per block in RAM: only when that fits in the job (scifact), else the fit
     TIMING_ARGS=(--opt2-bin "$COEUS_OPT2_BIN" --opt2-direct-max-gb "${COEUS_OPT2_DIRECT_GB:-20}")
-    if [[ -s "$OUT/metadata.json" ]]; then   # a result without server time: keep it in the simulated root
+    # a result without server time: keep it in the simulated root (an older timed one is just overwritten below)
+    if [[ -s "$OUT/metadata.json" ]] && ! grep -q '"TotalAnswerTime"' "$OUT/metadata.json"; then
         SIM_ROOT="${SIM_ROOT:-/scratch/dblackle/results_simulated}"
         dest="${SIM_ROOT}/$(basename "$OUT")"; [[ -e "$dest" ]] && dest="${dest}.sim_$(date +%Y%m%d_%H%M%S)"
         mkdir -p "$SIM_ROOT"; echo "moving the result without server time $OUT -> $dest"; mv "$OUT" "$dest"

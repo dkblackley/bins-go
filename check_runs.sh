@@ -228,7 +228,7 @@ for line in open(f"{out}/expected.txt"):
         # (real Tiptoe is fp32 only, and msmarco-v2* never gets real baseline runs: those stay simulated by design)
         sim_only = os.environ.get("BASELINES_REAL") == "1" and not ds.startswith("msmarco-v2") \
             and not re.search(r"_fp\d+$", folder) and (
-            str(m.get("TiptoeSimulated", "false")).lower() == "true" if method == "tiptoe" else "TotalAnswerTime" not in m)
+            str(m.get("TiptoeSimulated", "false")).lower() == "true" if method == "tiptoe" else ("TotalAnswerTime" not in m or int(m.get("CoeusTimingVersion", 1)) < 2))
     if os.path.exists(meta) and os.path.getsize(meta) > 0 and not sim_only:
         s["done"] += 1
     elif folder in queued or (method, ds) in blocked:
