@@ -28,12 +28,12 @@
 #   MA     clusters each boundary doc is copied into (Tiptoe: 2)
 #   BUNDLE docs per URL bundle (Tiptoe: 160): bigger = more docs returned, bigger round-2 download
 #   HINT   embedding hint size in MB (Tiptoe: 500): moves bytes between upload (DB width) and download (DB height)
-#   k      10, 100
+#   k      10 (k=100 dropped 2026-12-01: only k=10 is plotted)
 #   PREC   embedding precision, cast after loading (simulate_tiptoe.py --precision): fp32 fp8 fp1 by default
 #          (fp16 fp4 fp2 also exist: TIPTOE_PRECISIONS="fp32 fp16 fp8 fp4 fp2 fp1" for all of them).
 #          Same DBs for all of them, so it only multiplies the run stage. fp32 folders keep their old names, the
 #          others get a _<prec> suffix. MODE=real only does fp32.
-#   per dataset: 3 DPC x 2 MA x 2 BUNDLE x 2 HINT x 2 k x 3 PREC = 144 run tasks (the 48 fp32 ones skip at once
+#   per dataset: 3 DPC x 2 MA x 2 BUNDLE x 2 HINT x 3 PREC = 72 run tasks (the 24 fp32 ones skip at once
 #   if they already have results); 4 datasets = 576.
 # msmarco-v2 and its subsamples have their own script, run_tiptoe_msmarco_v2.slurm (longer preprocessing, one task
 # per preprocessed DB instead of per config).
@@ -72,7 +72,7 @@ for d in $TIPTOE_DATASETS; do
       for bundle in "${BUNDLE_LIST[@]}"; do
         DB_D+=("$d"); DB_DPC+=("$dpc"); DB_MA+=("$ma"); DB_B+=("$bundle")
         for hint in 125 500; do
-          for k in 10 100; do
+          for k in 10; do   # k=100 dropped 2026-12-01: only k=10 is plotted
             for prec in "${PREC_LIST[@]}"; do
               DATA_ARR+=("$d"); DPC_ARR+=("$dpc"); MA_ARR+=("$ma"); B_ARR+=("$bundle"); H_ARR+=("$hint"); K_ARR+=("$k")
               P_ARR+=("$prec")

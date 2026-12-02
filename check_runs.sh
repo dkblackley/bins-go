@@ -159,7 +159,7 @@ for dpc in (250, 2500, 40000):
     for ma in (1, 2):
         for b in (40, 320):
             for h in (125, 500):
-                for k in (10, 100):
+                for k in (10,):   # k=100 dropped 2026-12-01
                     for p in ("fp32", "fp8", "fp1"):   # run_tiptoe.slurm PREC_LIST
                         name = f"{root}/tiptoe_{d}_c{c}_m{min(ma, c)}_b{b}_h{h}_k{k}" + ("" if p == "fp32" else f"_{p}")
                         if name not in seen:
@@ -167,7 +167,7 @@ for dpc in (250, 2500, 40000):
 EOF
     fi
     if has coeus; then
-        for f in 8192 32768 262144; do for tf in raw log lognorm bm25; do for k in 10 100; do
+        for f in 8192 32768 262144; do for tf in raw log lognorm bm25; do for k in 10; do
             echo "coeus $d $BRES/coeus_${d}_k${k}_f${f}_tf${tf} F=$f tf=$tf k=$k"
         done; done; done
     fi

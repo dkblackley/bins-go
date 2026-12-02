@@ -88,7 +88,7 @@ add_bins_ablations() {
     [[ "$d" =~ ^msmarco-v2(-25m|-50m)?$ ]] && sizes+=("${BS_LIST_V2_EXTRA[@]}")
 
     for vec in $BINS_VECS; do
-        for k in 10 100; do
+        for k in 10; do   # k=100 dropped 2026-12-01: only k=10 is plotted
             for bs in "${sizes[@]}"; do
                 for dpb in "${DPB_LIST[@]}"; do
                     [[ "$(tier_of "$d" "$k" "$bs" "$dpb" "$vec")" == "$TIER" ]] || continue

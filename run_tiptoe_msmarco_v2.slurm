@@ -112,12 +112,12 @@ EOF
 
 out_name() { echo "${RESULTS_ROOT}/tiptoe_${dataset}_c$1_m$2_b${bundle}_h$3_k$4"; }
 all_done() {   # $1 = clusters, $2 = multi-assign as applied
-    for hint in 125 500; do for k in 10 100; do
+    for hint in 125 500; do for k in 10; do   # k=100 dropped 2026-12-01
         [[ -f "$(out_name "$1" "$2" "$hint" "$k")/metadata.json" ]] || return 1
     done; done
 }
 if [[ "$TIPTOE_STAGE" == run ]] && all_done "$C" "$MA_PRED"; then
-    echo "all 4 results already exist, nothing to do"; finished=1; exit 0
+    echo "both results already exist, nothing to do"; finished=1; exit 0
 fi
 
 # 1) Preprocess (flock in case a resubmitted task overlaps a running one)
@@ -144,9 +144,9 @@ fi
 # clusters / multi-assign as applied (empty clusters are dropped, multi-assign is capped at the cluster count)
 read -r C_USED MA_USED < <(python -c "import json;m=json.load(open('${TT_DIR}/tiptoe_meta.json'));print(m['num_clusters'],m['multi_assign'])")
 
-# 2) The 4 simulations of this DB
+# 2) The 2 simulations of this DB (hint 125, 500; k 10)
 for hint in 125 500; do
-    for k in 10 100; do
+    for k in 10; do
         OUT_DIR=$(out_name "$C_USED" "$MA_USED" "$hint" "$k")
         if [[ -f "${OUT_DIR}/metadata.json" ]]; then echo "skip $OUT_DIR (exists)"; continue; fi
         echo "=== hint=$hint k=$k -> $OUT_DIR"
