@@ -92,6 +92,15 @@ count_of() {   # count_of <env assignment> <script> -> number of array tasks
 # ---- GPU profile for the embed jobs (see header). Prints sbatch args for one embed MODE.
 SFX="${GPU:+_$GPU}"     # job name suffix, so two series are told apart in squeue
 [[ "${SIMULATE:-0}" == 1 ]] && SFX+="_sim"   # simulated jobs: queued_dirs keeps them apart from real ones
+# job_queued <job name> -> id of a pending or running job of ours with exactly that name, nothing if none. The artifact
+# stages (tree-db, tree-abl-db) check it before submitting: their outputs only appear when the build ends, so a second
+# run_me.sh while one is running used to submit another build into the same folders (2026-12-01: two tree-abl-db jobs
+# per dataset ran at once, one truncated the other's term list and re-ran k-means, which broke fever's and msmarco's
+# k-means artifacts). The existing job's id is used as the dependency instead.
+job_queued() {
+    command -v squeue >/dev/null 2>&1 || return 0
+    squeue -u "${USER:-$(id -un)}" -h -n "$1" -o %A 2>/dev/null | head -1
+}
 gpu_args() {   # gpu_args <all|pca|shard|finish>
     [[ -z "${GPU:-}" ]] && return 0
     local part qos=gpu gres requeue="" cpus=16 t_all t_shard
@@ -256,7 +265,11 @@ submit_dataset() {
         fi
     fi
 
-    if has tree-db && { ! only_if_missing tree-db || [[ -n "$tdb_miss" ]]; }; then
+    local qj=""
+    if has tree-db && { ! only_if_missing tree-db || [[ -n "$tdb_miss" ]]; } && qj=$(job_queued "treedb_$d$SFX") && [[ -n "$qj" ]]; then
+        treedb=$qj
+        echo "  tree-db  job $qj (treedb_$d$SFX) is already queued or running: not queued again, later stages wait for it"
+    elif has tree-db && { ! only_if_missing tree-db || [[ -n "$tdb_miss" ]]; }; then
         [[ -n "$tdb_miss" ]] && echo "  tree-db  queued because $tdb_miss is missing"
         # sized by treedb_model / the measured builds (slurm_common.sh), not the old flat 120 GB or 1000 GB
         local tw="${WORKERS:-$(is_big "$d" && echo 12 || echo 16)}" te tg tm tsrc
@@ -279,6 +292,9 @@ submit_dataset() {
             echo "  tree-abl-db  $d is not in the tree ablation (tree_ablation_grid.sh), not queued"
         elif only_if_missing tree-abl-db && [[ -z "$abl_miss" ]]; then
             echo "  tree-abl-db  artifacts all there, not queued"
+        elif qj=$(job_queued "treeabldb_$d$SFX") && [[ -n "$qj" ]]; then
+            abldb=$qj
+            echo "  tree-abl-db  job $qj (treeabldb_$d$SFX) is already queued or running: not queued again, tree-abl waits for it"
         else
             [[ -n "$abl_miss" ]] && echo "  tree-abl-db  queued because $abl_miss is missing"
             # a postings pass per reordered order (like tree-db) + k-means + BM25 postings: sized from the treedb model,

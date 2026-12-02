@@ -28,6 +28,11 @@ echo "$(date +%T) $name: ${NEEDS[*]:-nothing}"
 TREE_VARIANT="" tree_paths "$name" 32 32 8
 BASE_IDX="$BASE_INDEX"
 [[ -e "$BASE_IDX/docmap.bin" ]] || { echo "missing $BASE_IDX/docmap.bin: build the main grid's artifacts first (STAGES=tree-db)" >&2; exit 1; }
+# one build per dataset at a time: two at once write the same files (one truncates the other's _terms.jsonl, k-means
+# gives a different order each time). A second one waits here, then skips what the first built.
+mkdir -p "$ABL_ROOT"
+exec 9>"$ABL_ROOT/.prep.lock"
+flock -n 9 || { echo "$(date +%T) another build holds $ABL_ROOT/.prep.lock, waiting"; flock 9; echo "$(date +%T) lock acquired"; }
 QJSON="${QUERIES/.tsv/.analyzed.json}"
 
 for order in $(printf '%s\n' "${NEEDS[@]}" | awk '$1 == "order" { print $2 }' | sort -u); do
