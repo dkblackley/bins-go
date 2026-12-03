@@ -69,6 +69,20 @@ CPUS="${CPUS:-15}"
 # #013136, 2026-12-03). Note for the paper: tree's real server times are measured with fewer threads than the other
 # methods'. TREE_CPUS=n to change it.
 TREE_CPUS="${TREE_CPUS:-8}"
+# At most this many tree (+ tree ablation) tasks and this many PACMANN tasks run at once, in total over every dataset
+# and every queued array (2026-12-03: ~100 concurrent tree/pacmann jobs reading big mmap'd tables and graphs went
+# with /scratch slowing to a crawl for everyone). Done by giving each array a %N throttle and chaining the arrays
+# (afterany): one array of the kind runs at a time, the next starts when it has ended, however it ended. A run of
+# run_all.sh / run_me.sh chains onto the newest such array already in the queue. 0 = no limit.
+TREE_MAX_RUNNING="${TREE_MAX_RUNNING:-8}"
+PACMANN_MAX_RUNNING="${PACMANN_MAX_RUNNING:-8}"
+# chain_tail <name regex> -> id of our newest queued (pending or running) array/job whose name matches, or nothing
+chain_tail() { squeue -u "$USER" -h -o '%F %j' 2>/dev/null | awk -v re="$1" '$2 ~ re { print $1 }' | sort -n | tail -1; }
+TREE_TAIL=""; PACMANN_TAIL=""
+if [[ -z "${DRY_RUN:-}" ]]; then
+    (( TREE_MAX_RUNNING > 0 )) && TREE_TAIL=$(chain_tail '^(tree|treeabl)_')
+    (( PACMANN_MAX_RUNNING > 0 )) && PACMANN_TAIL=$(chain_tail '^pacmann_')
+fi
 has() { [[ " $STAGES " == *" $1 "* ]]; }
 mkdir -p logs
 
@@ -202,17 +216,21 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
         if [[ -n "${MAX_GB:-}" ]] && (( ${gb%.*} > MAX_GB )); then   # MAX_GB=n: leave the biggest configs for later
             echo "  $method  SKIPPED $n configs: estimated ${gb}G, above MAX_GB=$MAX_GB"; continue
         fi
-        local part script cpus=$CPUS
-        [[ $method == tree || $method == treeabl ]] && cpus=$TREE_CPUS
+        local part script cpus=$CPUS limit=0
+        [[ $method == tree || $method == treeabl ]] && { cpus=$TREE_CPUS; limit=$TREE_MAX_RUNNING; }
         part=$(partition_for "$gb"); [[ $part == normal ]] && script=$s_normal || script=$s_big
         for (( off = 0; off < n; off += chunk )); do
-            local m=$(( n - off < chunk ? n - off : chunk )) jid
-            jid=$(submit "$deps" --export=ALL,CONFIG_LIST="$f",ARRAY_OFFSET=$off --array=0-$((m - 1)) \
+            local m=$(( n - off < chunk ? n - off : chunk )) jid adeps="$deps" throttle=""
+            if (( limit > 0 )); then   # TREE_MAX_RUNNING: %N, and wait for the previous tree array to end
+                throttle="%$limit"; [[ -n "$TREE_TAIL" ]] && adeps+=" any:$TREE_TAIL"
+            fi
+            jid=$(submit "$adeps" --export=ALL,CONFIG_LIST="$f",ARRAY_OFFSET=$off --array=0-$((m - 1))$throttle \
                  --partition="$part" --mem="${gb}G" --time="$(slurm_time "$min")" --cpus-per-task="$cpus" \
                  --job-name="${method}_${d}_${gb}G$SFX" "$script")
             # which list + offset this array runs, so queued_dirs (slurm_common.sh) can map its tasks to configs
             [[ -n "${DRY_RUN:-}" ]] || printf '%s\t%s\t%s\n' "$jid" "$f" "$off" >> "$SUBMITTED_FILE"
-            echo "  $method  $jid (${gb}G ${min}min $part: $m configs, $(basename "$f"))"
+            echo "  $method  $jid (${gb}G ${min}min $part: $m configs, $(basename "$f")${throttle:+, at most ${limit} at once, after ${TREE_TAIL:-nothing}})"
+            (( limit > 0 )) && TREE_TAIL=$jid
             GROUP_JIDS+=" $jid"
         done
     done < <(group_plan "$plan" "$LIST_DIR" "$prefix")
@@ -361,8 +379,14 @@ submit_dataset() {
         if [[ -z "$todo" ]]; then
             echo "  pacmann  SKIPPED: all $n configs finished or already queued"
         else
-            echo "  pacmann  $(submit "$embed" --export=ALL,PACMANN_DATASETS="$d",PACMANN_GRID="$PACMANN_GRID" --array="$todo" "${big[@]}" --cpus-per-task="$CPUS" \
-                 --job-name="pacmann_${d}_$PACMANN_GRID$SFX" run_pacmann.slurm) ($(pacmann_count "$todo") of $n tasks: $todo)"
+            local pdeps="$embed" pthrottle="" pjid
+            if (( PACMANN_MAX_RUNNING > 0 )); then   # %N, and wait for the previous pacmann array to end
+                pthrottle="%$PACMANN_MAX_RUNNING"; [[ -n "$PACMANN_TAIL" ]] && pdeps+=" any:$PACMANN_TAIL"
+            fi
+            pjid=$(submit "$pdeps" --export=ALL,PACMANN_DATASETS="$d",PACMANN_GRID="$PACMANN_GRID" --array="$todo$pthrottle" "${big[@]}" --cpus-per-task="$CPUS" \
+                 --job-name="pacmann_${d}_$PACMANN_GRID$SFX" run_pacmann.slurm)
+            echo "  pacmann  $pjid ($(pacmann_count "$todo") of $n tasks: $todo${pthrottle:+, at most $PACMANN_MAX_RUNNING at once, after ${PACMANN_TAIL:-nothing}})"
+            (( PACMANN_MAX_RUNNING > 0 )) && PACMANN_TAIL=$pjid
         fi
     fi
 
