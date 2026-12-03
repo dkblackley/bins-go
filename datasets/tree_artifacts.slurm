@@ -3,7 +3,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=6
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=120G
 #SBATCH --time=2-00:00:00
 #SBATCH --signal=B:TERM@120
@@ -26,7 +26,7 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 mkdir -p logs
 source ./slurm_common.sh
 DATASET="${DATASET:?set DATASET}"
-CFG="W${WORKERS:-${SLURM_CPUS_PER_TASK:-6}}${CFG_TAG:-}"   # CFG_TAG: run_all.sh tells tree-abl-db builds apart by shape count
+CFG="W${WORKERS:-${SLURM_CPUS_PER_TASK:-8}}${CFG_TAG:-}"   # CFG_TAG: run_all.sh tells tree-abl-db builds apart by shape count
 PREP_SCRIPT="${PREP_SCRIPT:-datasets/prep_tree.sh}"
 USAGE_METHOD="${USAGE_METHOD:-treedb}"
 PEAK="logs/treedb_peak_${SLURM_JOB_ID:-$$}.txt"

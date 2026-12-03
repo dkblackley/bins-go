@@ -13,7 +13,7 @@
 set -euo pipefail
 name="${1:?dataset}"
 ROOT="${DATASETS_ROOT:-../datasets}"
-WORKERS="${WORKERS:-${SLURM_CPUS_PER_TASK:-6}}"
+WORKERS="${WORKERS:-${SLURM_CPUS_PER_TASK:-8}}"
 export ROOT_DIR="${ROOT_DIR:-$PWD}" DATASET_DIR="${DATASET_DIR:-$ROOT}"
 source ./tree_ablation_grid.sh
 build_treeabl_grid "$name"

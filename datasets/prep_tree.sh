@@ -17,7 +17,7 @@ set -euo pipefail
 name="${1:?name}"
 ROOT="${DATASETS_ROOT:-../datasets}"
 D="$ROOT/$name"
-WORKERS="${WORKERS:-${SLURM_CPUS_PER_TASK:-6}}"
+WORKERS="${WORKERS:-${SLURM_CPUS_PER_TASK:-8}}"
 
 jv="$(java -version 2>&1 | grep -oE 'version "[0-9]+' | grep -oE '[0-9]+$' || echo 0)"
 [[ "$jv" -ge 21 ]] || { echo "pyserini needs Java 21+, found '$jv' ($(command -v java)). In the conda env: conda install -c conda-forge openjdk=21" >&2; exit 1; }

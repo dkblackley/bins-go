@@ -3,7 +3,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=6
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=16G
 #SBATCH --time=0-01:00:00             # run stage: only simulates (minutes); run_all.sh sets the kmeans/db stages' limits
 #SBATCH --account=evgenios

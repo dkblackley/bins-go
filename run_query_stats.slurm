@@ -3,7 +3,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=6
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
 #SBATCH --time=0-06:00:00
 #SBATCH --account=evgenios
@@ -27,5 +27,5 @@ mkdir -p logs
 source datasets/env.sh     # conda env main, as run_coeus.slurm
 export DATASETS_ROOT="${DATASETS_ROOT:-/scratch/dblackle/datasets}"
 echo "$(date +%FT%T) query_stats on $(hostname), ${SLURM_CPUS_PER_TASK:-?} workers"
-python query_stats.py --dataset-root "$DATASETS_ROOT" --workers "${SLURM_CPUS_PER_TASK:-6}" ${QS_ARGS:-}
+python query_stats.py --dataset-root "$DATASETS_ROOT" --workers "${SLURM_CPUS_PER_TASK:-16}" ${QS_ARGS:-}
 echo "$(date +%FT%T) done"

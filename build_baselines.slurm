@@ -3,7 +3,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=6
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=16G
 #SBATCH --constraint=amd
 #SBATCH --account=evgenios
@@ -23,7 +23,7 @@ source ./go_env.sh   # Go + NGT/HNSW paths; it purges modules and loads gnu9, so
 module load gnu12 2>/dev/null || { echo "no gnu12 module: Tiptoe needs g++ >= 10 (module avail gnu)" >&2; exit 1; }
 module load cmake 2>/dev/null || true
 export CGO_CXXFLAGS=""   # go_env.sh's -std=c++11 would fight underhood's -std=c++20
-export JOBS="${SLURM_CPUS_PER_TASK:-6}"
+export JOBS="${SLURM_CPUS_PER_TASK:-8}"
 bash baselines/setup_baselines.sh tiptoe
 bash baselines/setup_baselines.sh coeus
 ls -la pir_app_tiptoe "$HOME/opt/src/Coeus_artifact/matmult/bin/opt2"

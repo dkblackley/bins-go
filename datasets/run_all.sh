@@ -62,11 +62,13 @@ export DATASETS_ROOT="${DATASETS_ROOT:-../datasets}"
 export DATASET_DIR="$DATASETS_ROOT"
 
 STAGES="${STAGES:-prep embed tree-db bins-index bins pacmann tree}"
-# CPUs (= threads: GOMAXPROCS, tree --pir-threads, tree-db workers) for EVERY job this script submits: bins, pacmann,
-# tree, tree ablation, tree-db, the GPU embedding jobs and the baselines (their .slurm files default to 6 as well).
-# The same for every method so server times compare fairly, and small because most of the work is serial (hopper
-# ticket #013136, 2026-12-03: ~9% use of 15 cores on bigmem). CPUS=n to change it.
-CPUS="${CPUS:-6}"
+# CPUs (= threads: GOMAXPROCS, tree --pir-threads) for every bins / pacmann / tree job; CPUS=n to change it
+CPUS="${CPUS:-15}"
+# Tree / tree-ablation runs, simulated or real, get TREE_CPUS (default 8) instead: they are mostly serial (Cuckoo
+# builds, the search loop, BM25, mmap reads), and hopper's admins flagged ~9% use of 15 cores on bigmem (ticket
+# #013136, 2026-12-03). Note for the paper: tree's real server times are measured with fewer threads than the other
+# methods'. TREE_CPUS=n to change it.
+TREE_CPUS="${TREE_CPUS:-8}"
 has() { [[ " $STAGES " == *" $1 "* ]]; }
 mkdir -p logs
 
@@ -106,14 +108,14 @@ job_queued() {
 }
 gpu_args() {   # gpu_args <all|pca|shard|finish>
     [[ -z "${GPU:-}" ]] && return 0
-    local part qos=gpu gres requeue="" cpus=$CPUS t_all t_shard
+    local part qos=gpu gres requeue="" cpus=16 t_all t_shard
     case "$GPU" in
-        any)       part=gpuq,contrib-gpuq,contrib-h100; gres="";  requeue=1; t_all=4; t_shard=4 ;;
+        any)       part=gpuq,contrib-gpuq,contrib-h100; gres="";  cpus=4; requeue=1; t_all=4; t_shard=4 ;;
         a100)      part=gpuq,contrib-gpuq; gres=A100.80gb;  requeue=1; t_all=2;  t_shard=2 ;;
         a100-gpuq) part=gpuq;              gres=A100.80gb;             t_all=2;  t_shard=2 ;;
         dgx)       part=gpuq;              gres=A100.40gb;             t_all=2;  t_shard=2 ;;
-        mig40)     part=gpuq;              gres=3g.40gb;               t_all=6;  t_shard=6 ;;
-        mig20)     part=gpuq;              gres=2g.20gb;               t_all=10; t_shard=10 ;;
+        mig40)     part=gpuq;              gres=3g.40gb;    cpus=4;    t_all=6;  t_shard=6 ;;
+        mig20)     part=gpuq;              gres=2g.20gb;    cpus=4;    t_all=10; t_shard=10 ;;
         h100)      part=contrib-h100;      gres=H100.80gb;  requeue=1; t_all=2;  t_shard=2 ;;
         b200)      part=contrib-b200;      gres=B200.180gb; requeue=1; t_all=2;  t_shard=2 ;;
         *) echo "Unknown GPU=$GPU (any a100 a100-gpuq dgx mig40 mig20 h100 b200)" >&2; exit 1 ;;
@@ -201,6 +203,7 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
             echo "  $method  SKIPPED $n configs: estimated ${gb}G, above MAX_GB=$MAX_GB"; continue
         fi
         local part script cpus=$CPUS
+        [[ $method == tree || $method == treeabl ]] && cpus=$TREE_CPUS
         part=$(partition_for "$gb"); [[ $part == normal ]] && script=$s_normal || script=$s_big
         for (( off = 0; off < n; off += chunk )); do
             local m=$(( n - off < chunk ? n - off : chunk )) jid
@@ -275,7 +278,7 @@ submit_dataset() {
     elif has tree-db && { ! only_if_missing tree-db || [[ -n "$tdb_miss" ]]; }; then
         [[ -n "$tdb_miss" ]] && echo "  tree-db  queued because $tdb_miss is missing"
         # sized by treedb_model / the measured builds (slurm_common.sh), not the old flat 120 GB or 1000 GB
-        local tw="${WORKERS:-$CPUS}" te tg tm tsrc
+        local tw="${WORKERS:-$(is_big "$d" && echo 12 || echo 16)}" te tg tm tsrc
         load_usage
         te=$(_estimate_resources treedb "$d" "W$tw" $(treedb_model "$d" "$tw"))
         read -r tg tm tsrc <<< "$te"
@@ -303,7 +306,7 @@ submit_dataset() {
             # a postings pass per reordered order (like tree-db) + k-means + BM25 postings: sized from the treedb model,
             # x3 time, at least 48 GB (k-means and the Stage 3 reorder hold msmarco's 8.8M x 192 float embeddings,
             # ~6.8 GB, a few times); measured builds (usage method treeabldb) replace it
-            local aw="${WORKERS:-$CPUS}" ae ag am asrc ans
+            local aw="${WORKERS:-16}" ae ag am asrc ans
             # keyed by the number of reordered shapes to build: a build of 1 shape says little about one of 5
             ans=$(DATASET="$d" bash tree_ablation_grid.sh --needs 2>/dev/null | awk '$1 == "order" && $3 != "-"' | wc -l)
             load_usage

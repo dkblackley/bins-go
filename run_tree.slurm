@@ -3,7 +3,7 @@
 #SBATCH --partition=bigmem
 #SBATCH --output=tree.out
 #SBATCH --error=tree.err
-#SBATCH --cpus-per-task=6
+#SBATCH --cpus-per-task=8
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --mem=500G
