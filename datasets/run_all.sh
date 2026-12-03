@@ -64,6 +64,10 @@ export DATASET_DIR="$DATASETS_ROOT"
 STAGES="${STAGES:-prep embed tree-db bins-index bins pacmann tree}"
 # CPUs (= threads: GOMAXPROCS, tree --pir-threads) for every bins / pacmann / tree job; CPUS=n to change it
 CPUS="${CPUS:-15}"
+# Simulated tree runs are effectively single-threaded (Cuckoo builds and the query loop are serial; the parallel
+# part, PIR hints/XOR, is what -simulate skips): hopper's admins asked for 2 cores (ticket #013136, 2026-12-03,
+# ~9% of 15 cores used on bigmem). TREE_SIM_CPUS=n to change it; real runs (REAL=1) keep CPUS.
+TREE_SIM_CPUS="${TREE_SIM_CPUS:-2}"
 has() { [[ " $STAGES " == *" $1 "* ]]; }
 mkdir -p logs
 
@@ -197,12 +201,13 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
         if [[ -n "${MAX_GB:-}" ]] && (( ${gb%.*} > MAX_GB )); then   # MAX_GB=n: leave the biggest configs for later
             echo "  $method  SKIPPED $n configs: estimated ${gb}G, above MAX_GB=$MAX_GB"; continue
         fi
-        local part script
+        local part script cpus=$CPUS
+        [[ ($method == tree || $method == treeabl) && "${SIMULATE:-0}" == 1 ]] && cpus=$TREE_SIM_CPUS
         part=$(partition_for "$gb"); [[ $part == normal ]] && script=$s_normal || script=$s_big
         for (( off = 0; off < n; off += chunk )); do
             local m=$(( n - off < chunk ? n - off : chunk )) jid
             jid=$(submit "$deps" --export=ALL,CONFIG_LIST="$f",ARRAY_OFFSET=$off --array=0-$((m - 1)) \
-                 --partition="$part" --mem="${gb}G" --time="$(slurm_time "$min")" --cpus-per-task="$CPUS" \
+                 --partition="$part" --mem="${gb}G" --time="$(slurm_time "$min")" --cpus-per-task="$cpus" \
                  --job-name="${method}_${d}_${gb}G$SFX" "$script")
             # which list + offset this array runs, so queued_dirs (slurm_common.sh) can map its tasks to configs
             [[ -n "${DRY_RUN:-}" ]] || printf '%s\t%s\t%s\n' "$jid" "$f" "$off" >> "$SUBMITTED_FILE"
