@@ -3,7 +3,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=6
 #SBATCH --mem=32G
 #SBATCH --time=0-04:00:00
 #SBATCH --output=logs/DocFetch_%j.out
@@ -45,7 +45,7 @@ fi
 # ------------------------------------------------------------------ inside a job: run one dataset
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
     : "${DATASET:?set DATASET}" "${DOCFETCH_BIN:?set DOCFETCH_BIN}"
-    export GOMAXPROCS="${SLURM_CPUS_PER_TASK:-16}"
+    export GOMAXPROCS="${SLURM_CPUS_PER_TASK:-6}"
     args=(-name "$DATASET" -dataset "$DATASETS_ROOT" -out "$RESULTS_DIR" -k "${K:-10,100}"
           -compress "${COMPRESS:-flate}" -max-doc-bytes "${MAX_DOC_BYTES:-0}" -max-queries "${MAX_QUERIES:-0}")
     [[ "$REAL" == 1 ]] || args+=(-simulate)

@@ -3,7 +3,7 @@
 #SBATCH --partition=bigmem
 #SBATCH --output=go.out
 #SBATCH --error=go.err
-#SBATCH --cpus-per-task=8
+#SBATCH --cpus-per-task=6
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --mem=240G

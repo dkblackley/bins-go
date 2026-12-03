@@ -17,7 +17,7 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=20
+#SBATCH --cpus-per-task=6
 #SBATCH --mem=120G
 #SBATCH --time=0-13:30:00
 #SBATCH --constraint=amd

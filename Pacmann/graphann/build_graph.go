@@ -320,7 +320,7 @@ func CreateGraphBasedOnNGT(vectors [][]float32, ngtFile string, m int) [][]int {
 			ngt.Insert(tmp)
 		}
 
-		if err := ngt.CreateAndSaveIndex(runtime.NumCPU()); err != nil {
+		if err := ngt.CreateAndSaveIndex(runtime.GOMAXPROCS(0)); err != nil {
 			fmt.Println("Error in creating ngt index: ", err)
 		}
 
