@@ -177,7 +177,7 @@ in scratch). The run slurms on their own default to `DATASET_DIR=../../datasets`
 | embed (msmarco-v2, miracl-en) | `bash datasets/embed_big.sh` (or `DATASET=miracl-en NUM_SHARDS=8 bash datasets/embed_big.sh`) | PCA job, then 24 GPU shard jobs (~1-2 h each, fp16), then a merge | ~106 GB of float32 for v2; shards need the same again until the merge deletes them |
 | subsamples | `DATASET=msmarco-v2-100m sbatch datasets/prep_datasets.slurm` (also -25m, -50m), **after** v2 is embedded | | copies v2's embedding rows, no re-encoding |
 | bins index | `DATASET=nq sbatch datasets/bins_index.slurm` (= `./pir_app -t index`) | 64G, 8 CPUs (run_all gives v2/miracl 500G on bigmem) | `index_<name>/` |
-| tree artifacts | `DATASET=nq sbatch datasets/tree_artifacts.slurm` | 120G, 16 CPUs, up to 2 days; v2: `WORKERS=12 sbatch --partition=bigmem --mem=1000G ...` | `data/<name>_tree/` (see 4.2) |
+| tree artifacts | `DATASET=nq sbatch datasets/tree_artifacts.slurm` | 120G, 6 CPUs, up to 2 days; v2: `WORKERS=12 sbatch --partition=bigmem --mem=1000G ...` | `data/<name>_tree/` (see 4.2) |
 
 `datasets/run_all.sh` chains all of these with `--dependency=afterok` (section 5). `datasets/build_all.sh nq fever`
 does only prep -> embed -> tree artifacts, without any grid and without needing `pir_app`.
