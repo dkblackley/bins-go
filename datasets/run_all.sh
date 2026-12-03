@@ -64,10 +64,11 @@ export DATASET_DIR="$DATASETS_ROOT"
 STAGES="${STAGES:-prep embed tree-db bins-index bins pacmann tree}"
 # CPUs (= threads: GOMAXPROCS, tree --pir-threads) for every bins / pacmann / tree job; CPUS=n to change it
 CPUS="${CPUS:-15}"
-# Simulated tree runs are effectively single-threaded (Cuckoo builds and the query loop are serial; the parallel
-# part, PIR hints/XOR, is what -simulate skips): hopper's admins asked for 2 cores (ticket #013136, 2026-12-03,
-# ~9% of 15 cores used on bigmem). TREE_SIM_CPUS=n to change it; real runs (REAL=1) keep CPUS.
-TREE_SIM_CPUS="${TREE_SIM_CPUS:-2}"
+# Tree / tree-ablation runs, simulated or real, are mostly serial (Cuckoo builds, the tree search loop, BM25, reading
+# the mmap'd tables); only PIR preprocessing and each round's per-partition queries use several threads. Hopper's
+# admins flagged ~9% use of 15 cores on bigmem (ticket #013136, 2026-12-03), so every tree job asks for TREE_CPUS
+# (default 4) instead of CPUS. TREE_CPUS=n to change it.
+TREE_CPUS="${TREE_CPUS:-4}"
 has() { [[ " $STAGES " == *" $1 "* ]]; }
 mkdir -p logs
 
@@ -202,7 +203,7 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
             echo "  $method  SKIPPED $n configs: estimated ${gb}G, above MAX_GB=$MAX_GB"; continue
         fi
         local part script cpus=$CPUS
-        [[ ($method == tree || $method == treeabl) && "${SIMULATE:-0}" == 1 ]] && cpus=$TREE_SIM_CPUS
+        [[ $method == tree || $method == treeabl ]] && cpus=$TREE_CPUS
         part=$(partition_for "$gb"); [[ $part == normal ]] && script=$s_normal || script=$s_big
         for (( off = 0; off < n; off += chunk )); do
             local m=$(( n - off < chunk ? n - off : chunk )) jid
