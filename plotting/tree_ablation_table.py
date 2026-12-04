@@ -11,8 +11,9 @@ behind every cell listed under it.
 
 Runs: the treeabl_* folders (tree_ablation_grid.sh, load_results.load_tree_ablation), from g.SIMULATED_RESULTS_DIRS
 unless --results is given. Variants (rows):
-  clustered         (1) the tree on the main grid's doc order. SciFact: the collaborator's clustered order.
-                    MS MARCO / FEVER: the main grid runs the generic layout (data/<ds>_tree), i.e. CORPUS order.
+  clustered         (1) the tree on the index's own doc order. SciFact: the collaborator's clustered order.
+                    MS MARCO / FEVER: the generic layout (data/<ds>_tree), i.e. CORPUS order. (Since 2026-12-04 the
+                    main grid on MS MARCO / FEVER / NQ / msmarco-v2* runs the k-means order instead, row (1').)
   kmeans            (1') MS MARCO / FEVER only: the tree on a two-level k-means doc order (tree/make_doc_order.py)
   random            (2) the tree on a uniformly random doc order
   bm25final         (3) same fetches as (1), candidates ranked by exact BM25 of the whole query instead of cosine
@@ -61,8 +62,8 @@ LABELS = {
     'kmeans-centroid': "(4') Centroids only, k-means",
 }
 # MS MARCO's main grid is not clustered (see the docstring): say so in its row
-LABEL_OVERRIDE = {('msmarco', 'clustered'): '(1) Tree, main-grid blocks (corpus order)',
-                  ('fever', 'clustered'): '(1) Tree, main-grid blocks (corpus order)'}
+LABEL_OVERRIDE = {('msmarco', 'clustered'): '(1) Tree, corpus-order blocks',
+                  ('fever', 'clustered'): '(1) Tree, corpus-order blocks'}
 # the matched-WAN table's shape (B, s) and centroid group size; the block-size sweep (s = B) has its own table
 ANCHOR = {'msmarco': (32, 8, 32), 'fever': (32, 8, 32), 'scifact': (16, 4, 16)}
 PASS_PAIRS = [('clustered', 'centroid'), ('kmeans', 'kmeans-centroid')]

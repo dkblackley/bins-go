@@ -317,13 +317,22 @@ tree_paths() {   # dataset B r s
     esac
     CACHE_ROOT="${root}/cuckoo_cache"
     BASE_INDEX="$INDEX"; BASE_DOC_EMBED="$DOC_EMBED"; BASE_DOC_ID_MAP="$DOC_ID_MAP"; BASE_BLOCK_PERMS="$BLOCK_PERMS"
+    # doc order: the main grid (no TREE_VARIANT) uses tree_main_order (k-means on the generic layout, slurm_common.sh);
+    # the ablation's variants pick theirs by name ("clustered" = the base order of the index, i.e. corpus order on the
+    # generic layout)
     ABL_ORDER=main
-    case "${TREE_VARIANT:-}" in random*) ABL_ORDER=random ;; kmeans*) ABL_ORDER=kmeans ;; esac
+    case "${TREE_VARIANT:-}" in
+        "") ABL_ORDER=$(tree_main_order "$d") ;;
+        random*) ABL_ORDER=random ;;
+        kmeans*) ABL_ORDER=kmeans ;;
+    esac
     BM25_DIR="$ABL_ROOT/$ABL_ORDER/bm25"; DOC_ORDER="$ABL_ROOT/$ABL_ORDER/doc_order.npy"
     if [[ $ABL_ORDER != main ]]; then
         art="$ABL_ROOT/$ABL_ORDER/$shape"; INDEX="$ABL_ROOT/$ABL_ORDER/index"   # INDEX: only its docmap.bin is read
         DOC_EMBED="$ABL_ROOT/$ABL_ORDER/stage3_doc.npy"; DOC_ID_MAP="$DOC_EMBED.ids"; BLOCK_PERMS=""
-        CACHE_ROOT="${root}/cuckoo_cache_abl"; CACHE_SUBDIR="${CACHE_SUBDIR%%/*}_$ABL_ORDER/$shape"
+        # main grid: cuckoo_cache/<d>_<order>/ (clean_caches.sh section 1); ablation: cuckoo_cache_abl/ (section 1b)
+        if [[ -z "${TREE_VARIANT:-}" ]]; then CACHE_SUBDIR="${CACHE_SUBDIR%%/*}_$ABL_ORDER/$shape"
+        else CACHE_ROOT="${root}/cuckoo_cache_abl"; CACHE_SUBDIR="${CACHE_SUBDIR%%/*}_$ABL_ORDER/$shape"; fi
     fi
     LAYOUT_PATH="$art/layout.json"; VOCAB="$art/stage1_vocab.json"
     STAGE1_DATA="$art/stage1_data.bin"; STAGE1_IDMAP="$art/stage1_idmap.bin"

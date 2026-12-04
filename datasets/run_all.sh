@@ -296,13 +296,21 @@ submit_dataset() {
     elif has tree-db && { ! only_if_missing tree-db || [[ -n "$tdb_miss" ]]; }; then
         [[ -n "$tdb_miss" ]] && echo "  tree-db  queued because $tdb_miss is missing"
         # sized by treedb_model / the measured builds (slurm_common.sh), not the old flat 120 GB or 1000 GB
-        local tw="${WORKERS:-$(is_big "$d" && echo 12 || echo 16)}" te tg tm tsrc
+        # Keyed by workers + doc order (W12_kmeans): a k-means build (tree_main_order) holds every embedding and runs
+        # the postings pass twice, so a corpus-order measurement says little about it. The model is a floor: a build
+        # that only added a shape or two logs a short time, which must not size the next full rebuild.
+        local tw="${WORKERS:-$(is_big "$d" && echo 12 || echo 16)}" te tg tm tsrc tmod ttag=""
+        [[ $(tree_main_order "$d") != main ]] && ttag="_$(tree_main_order "$d")"
         load_usage
-        te=$(_estimate_resources treedb "$d" "W$tw" $(treedb_model "$d" "$tw"))
+        tmod=$(treedb_model "$d" "$tw")
+        te=$(_estimate_resources treedb "$d" "W$tw$ttag" $tmod)
+        te=$(awk -v e="$te" -v m="$tmod" 'BEGIN { split(e, a, " "); split(m, b, " ")
+            g = a[1] + 0; t = a[2] + 0; s = a[3]; if (b[1] + 0 > g) { g = b[1]; s = s "+model-floor" }
+            if (b[2] + 0 > t) { t = b[2]; if (s !~ /floor/) s = s "+model-floor" }; printf "%s %d %s\n", g, t, s }')
         read -r tg tm tsrc <<< "$te"
         tg=$(mem_bucket "$tg"); [[ $tg == over ]] && tg=${MEM_BUCKETS##* }
         tm=$(time_bucket "$tm")
-        treedb=$(submit "$embed" --export=ALL,DATASET="$d",SWEEP="${SWEEP:-all}",WORKERS="$tw" \
+        treedb=$(submit "$embed" --export=ALL,DATASET="$d",SWEEP="${SWEEP:-all}",WORKERS="$tw",CFG_TAG="$ttag" \
                  --partition="$(partition_for "$tg")" --mem="${tg}G" --time="$(slurm_time "$tm")" \
                  --job-name="treedb_$d$SFX" datasets/tree_artifacts.slurm)
         echo "  tree-db  $treedb (${tg}G ${tm}min, $tsrc)"

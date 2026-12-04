@@ -58,6 +58,9 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 - **Tree grid**: `tree_sweep_grid.sh` (B r s L q c). `SWEEP=legacy|oat|grid|lowmrr|all`. `lowmrr` holds extra
   configs only for the fixed-MRR plots. `c` is clamped to `L*B/s`. `--count` / `--list` / `--mem` inspect it.
   `tree/SWEEP.md` explains it. MRR knobs: q > L > c, while B/r/s barely matter.
+- **Tree doc order**: `tree_main_order` (`slurm_common.sh`). The default is k-means on generic-layout datasets (since
+  2026-12-04), with artifacts in `data/<d>_tree/abl/kmeans/` built by `prep_tree.sh`. `TREE_ORDER=main` gives corpus
+  order. scifact keeps the collaborator's order (README 4.2).
 - **Tree ablation** (reviewer item 4): `tree_ablation_grid.sh` (variants, sweep), stages `tree-abl-db` / `tree-abl`,
   folders `treeabl_<variant>_...`, table `plotting/tree_ablation_table.py` (README 5.5b).
 - **PACMANN grid**: a `case` in `run_pacmann.slurm` (`PACMANN_GRID`, currently g3; old grids are kept so queued

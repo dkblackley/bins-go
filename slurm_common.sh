@@ -340,6 +340,21 @@ tree_msmarco_layout() {
     if [[ -e "${ROOT_DIR:-$PWD}/data/stage3_query.npy" ]]; then echo original; else echo generic; fi
 }
 
+# ------------------------------------------------------------------------------------------ tree doc order
+# The tree's leaf blocks are runs of B consecutive docs, so the doc order decides which docs share a block. Since
+# 2026-12-04 the main tree grid uses a two-level k-means order (tree/make_doc_order.py) on every dataset built with the
+# generic layout (data/<d>_tree: msmarco, fever, nq, msmarco-v2*, ...): the tree ablation (tree_ablation_grid.sh,
+# simulated) had it beat corpus order by +0.02..0.09 MRR@10 on FEVER at every L and on MS MARCO up to L=100, and
+# random order everywhere. Its artifacts are <data>/abl/kmeans/ (the same doc_order.npy as the ablation's kmeans
+# variant), built by prep_tree.sh. scifact and the original msmarco layout keep their own (clustered) order.
+# TREE_ORDER=main gives back the old corpus order, TREE_ORDER=random a random one.
+tree_main_order() {   # dataset -> main | kmeans | random: the main grid's doc order for this dataset
+    local d=$1 o="${TREE_ORDER:-kmeans}"
+    case $o in main|kmeans|random) ;; *) echo "TREE_ORDER=$o: want main, kmeans or random" >&2; o=kmeans ;; esac
+    [[ $d == scifact || ( $d == msmarco && "$(tree_msmarco_layout)" == original ) ]] && o=main
+    echo "$o"
+}
+
 # ------------------------------------------------------------------------------------------ tree Cuckoo settings
 # msmarco-v2 (138M) needs the smaller Cuckoo tables (3 hashes, load factor 0.88, ~half of Stage 1/2), so that is its
 # default; every other dataset uses 2 / 0.4. TREE_CUCKOO_HASHES / TREE_CUCKOO_LF override it for every dataset.
@@ -577,11 +592,17 @@ bins_sim_noram_model() {   # dataset vec dpb bs -> "GB minutes"
 #                  worker on msmarco-v2, hence the old flat 1000 GB)
 #   docmap/stage3  ~250 B per doc of id lists in the main process, after the workers are done
 #   time           ~12 min per million docs (nq 23 min, fever 65, dbpedia 60, with the single-threaded index)
+#   k-means order  (tree_main_order != main) make_doc_order.py holds all N x 192 float32 embeddings (~0.9 KB per doc
+#                  with temporaries, + ~150 B per doc of ID dicts) and the postings pass runs twice (base order for
+#                  the index / Stage 3, then every shape in the new order): x2 time, + ~3 min per million docs
 # x1.25 memory, x1.5 time (max 2 days); a build that runs out is logged and asks for 1.5x / 2x next time.
 treedb_model() {   # dataset workers -> "GB minutes"
-    awk -v n="$(dataset_docs "$1")" -v w="$2" 'BEGIN {
-        wk = w * (1.5 + 20e-9 * n) + 2; mn = 4 + 250e-9 * n; g = (wk > mn ? wk : mn); if (g < 10) g = 10
-        m = 12e-6 * n * 1.5; if (m < 60) m = 60; if (m > 2880) m = 2880
+    local ko=0; [[ $(tree_main_order "$1") != main ]] && ko=1
+    awk -v n="$(dataset_docs "$1")" -v w="$2" -v ko="$ko" 'BEGIN {
+        wk = w * (1.5 + 20e-9 * n) + 2; mn = 4 + 250e-9 * n; g = (wk > mn ? wk : mn)
+        if (ko) { km = 4 + n * (768 * 1.15 + 150) / 1e9; if (km > g) g = km }
+        if (g < 10) g = 10
+        m = 12e-6 * n * 1.5; if (ko) m = m * 2 + 3e-6 * n; if (m < 60) m = 60; if (m > 2880) m = 2880
         printf "%.0f %d\n", g * 1.25, m }'
 }
 

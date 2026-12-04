@@ -9,6 +9,10 @@
 #   data/<name>_tree/B<B>_r<r>_s<s>/          layout.json, stage1_*.bin, stage1_vocab.json, stage2/{data,idmap}.bin
 #   data/<name>_tree/stage3_doc.npy(.ids)     doc embeddings in index order
 #   data/<name>_tree/queries.qrels.tsv, queries.qrels.analyzed.json, qrels.trec
+# Main grid doc order (tree_main_order, slurm_common.sh): on this generic layout the default is k-means, so after the
+# base build above (index, docmap, stage 3, queries; one shape) every shape is built in that order in
+#   data/<name>_tree/abl/kmeans/              doc_order.npy, index/docmap.bin, stage3_doc.npy(.ids), B<B>_r<r>_s<s>/
+# (TREE_ORDER=main: the shapes in corpus order in data/<name>_tree/ as before). Needs faiss for k-means.
 # msmarco / scifact keep their original index and stage-3 files; only the missing B<B>_r<r>_s<s>/ dirs are added
 # to data/<name>/pir/ (--db-only). msmarco is built like a new dataset (data/msmarco_tree) when its original files
 # are incomplete (tree_msmarco_layout in slurm_common.sh).
@@ -63,6 +67,44 @@ with open('$T/coll/docs.jsonl', 'w') as o:
 fi
 echo "$(date +%T) building the stage 1/2 DBs, docmap, stage 3 and queries"
 
-python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$T" --name "$name" \
-  "${SHAPE_ARGS[@]}" --workers "$WORKERS" ${FORCE:+--force}
-echo "Tree artifacts ready in $T"
+order=$(ROOT_DIR="$PWD" tree_main_order "$name")
+if [[ $order == main ]]; then
+  python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$T" --name "$name" \
+    "${SHAPE_ARGS[@]}" --workers "$WORKERS" ${FORCE:+--force}
+  echo "Tree artifacts ready in $T"
+  exit 0
+fi
+
+# ---- the main grid's doc order is not the index's (tree_main_order in slurm_common.sh, default k-means)
+# 1. base order (corpus order, as indexed): only the docmap, Stage 3 embeddings and queries, which the reordered build
+#    reads, plus one shape because the builder needs one (the tree ablation's "clustered" anchor, if missing)
+python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$T" --name "$name" --combos 32,32,8 \
+  --workers "$WORKERS" ${FORCE:+--force}
+# 2. the order (kept once built, also with FORCE=1: the tree ablation's kmeans variant uses the same doc_order.npy;
+#    delete $T/abl/$order/doc_order.npy to get a new one), then every shape of the grid in it
+R="$T/abl/$order"
+mkdir -p "$R"
+exec 9>"$T/abl/.prep.lock"   # prep_tree_ablation.sh writes the same folder
+flock -n 9 || { echo "$(date +%T) another build holds $T/abl/.prep.lock, waiting"; flock 9; echo "$(date +%T) lock acquired"; }
+korder=()
+[[ $order == kmeans ]] && korder=(--embed "$T/stage3_doc.npy" --embed-ids "$T/stage3_doc.npy.ids")
+echo "$(date +%T) doc order $order -> $R/doc_order.npy"
+python3 tree/make_doc_order.py --mode "$order" --docmap "$T/index_${name}/docmap.bin" --out "$R" "${korder[@]}"
+todo=0
+if [[ ${#SHAPE_ARGS[@]} -gt 0 && "${SHAPE_ARGS[0]}" == --combos ]]; then
+  for c in "${SHAPE_ARGS[@]:1}"; do
+    IFS=, read -r B r s <<< "$c"
+    [[ -e "$R/B${B}_r${r}_s${s}/stage2/idmap.bin" ]] || todo=$((todo + 1))
+  done
+else
+  todo=1   # explicit TREE_B/TREE_R/TREE_S product: let the builder work out what is missing
+fi
+if [[ $todo == 0 && -z "${FORCE:-}" && -s "$R/index/docmap.bin" && -s "$R/stage3_doc.npy.ids" && "$R/stage3_doc.npy.ids" -nt "$R/doc_order.npy" ]]; then
+  echo "$(date +%T) every shape is there in order $order ($R), skipped"
+else
+  echo "$(date +%T) building $todo missing shape(s) in order $order -> $R"
+  python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$R" --name "$name" --index "$T/index_${name}" \
+    "${SHAPE_ARGS[@]}" --workers "$WORKERS" --doc-order "$R/doc_order.npy" \
+    --stage3-embed "$T/stage3_doc.npy" --stage3-ids "$T/stage3_doc.npy.ids" ${FORCE:+--force}
+fi
+echo "Tree artifacts ready in $R (order $order; base index, Stage 3 source and queries in $T)"

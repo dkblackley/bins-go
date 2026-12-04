@@ -7,9 +7,9 @@
 #   ABL_VARIANTS="clustered centroid" ...   only these variants (default: abl_variants below)
 #
 # Variants (pir_app -t tree -treeVariant <v>, tree/cmd/tree_main.go); a name is [order-]mode:
-#   clustered          the tree as in the main grid (tree_sweep_grid.sh), on the main grid's artifacts, i.e. the doc
-#                      order the main grid uses: scifact's is the collaborator's clustered order, msmarco's (generic
-#                      layout, data/msmarco_tree) is corpus order, NOT clustered
+#   clustered          the tree on the index's own doc order (data/<d>_tree/B*_r*_s*/): scifact's is the
+#                      collaborator's clustered order, msmarco's / fever's (generic layout) corpus order, NOT clustered.
+#                      (The main grid used that order until 2026-12-04; now it runs kmeans, see tree_main_order.)
 #   random             the tree on artifacts rebuilt for a uniformly random doc order (tree/make_doc_order.py)
 #   kmeans             the tree on artifacts rebuilt for a two-level k-means doc order (msmarco only by default, since
 #                      its main-grid order is not clustered)

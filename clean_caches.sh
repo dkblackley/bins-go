@@ -9,7 +9,8 @@
 #    deleted once EVERY config of that shape in the tree grid (tree_sweep_grid.sh --list, SWEEP=all) has a
 #    metadata.json in this mode's results folder and no pending/running job covers any of them. Shapes no longer in the
 #    grid count as finished. A dataset with a queued tree array whose configs can't be worked out keeps everything.
-#    msmarco_original/ (the collaborator's layout) is judged like msmarco. Other folders (scifact's ablation grid/,
+#    msmarco_original/ (the collaborator's layout) is judged like msmarco. <dataset>_kmeans/ holds the main grid's tables
+#    on the k-means doc order (tree_main_order); <dataset>/ is then only kept for queued ablation configs on it. Other folders (scifact's ablation grid/,
 #    old task_*/) are left alone: clean_cuckoo_cache.sh handles those.
 #    The tree ablation (tree_ablation_grid.sh) counts too: a shape stays while a queued / running ablation config on the
 #    main doc order (clustered, bm25final) uses it (an unsubmitted one doesn't keep it: its first job rebuilds it).
@@ -53,10 +54,16 @@ n_del=0 n_keep=0
 for ddir in cuckoo_cache/*/; do
     [[ -d "$ddir" ]] || continue
     cname=$(basename "$ddir"); d=${cname%_original}
+    # <dataset>_<order>/: the main grid on a doc order other than the index's (tree_main_order, slurm_common.sh)
+    corder=main
+    case $d in *_kmeans) corder=kmeans; d=${d%_kmeans} ;; *_random) corder=random; d=${d%_random} ;; esac
     if [[ -n "${QBLOCK["tree|$d"]:-}" || -n "${QBLOCK["treeabl|$d"]:-}" ]]; then
         echo "   cuckoo_cache/$cname: a queued tree array of $d has configs we can't map, all kept"
         n_keep=$((n_keep + $(ls -d "$ddir"*/shared 2>/dev/null | wc -l))); continue
     fi
+    # the main grid uses this folder only if it is on this order; otherwise only the ablation's main-order configs
+    # (below) can keep a shape
+    grid_here=1; [[ $(tree_main_order "$d") == "$corder" ]] || grid_here=""
     # shape -> number of grid configs still to do (no metadata.json, or a queued job writes it)
     declare -A todo=()
     tag=$(tree_cuckoo_tag "$d")
@@ -64,7 +71,8 @@ for ddir in cuckoo_cache/*/; do
         B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
         name="tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
         key="B${B}_r${r}_s${s}"
-        if [[ ! -s "$RES/${tag}${name}/metadata.json" || -n "${QNAME[$name]:-}" ]]; then
+        # a queued/running job always keeps it (one submitted before the order changed still reads these tables)
+        if [[ -n "${QNAME[$name]:-}" ]] || [[ -n "$grid_here" && ! -s "$RES/${tag}${name}/metadata.json" ]]; then
             todo[$key]=$(( ${todo[$key]:-0} + 1 ))
         else
             todo[$key]=${todo[$key]:-0}
@@ -73,6 +81,7 @@ for ddir in cuckoo_cache/*/; do
     # tree ablation configs on the main doc order with Round 1 / 2 use the same tables
     while read -r _ ds B r s L q c v; do
         B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}
+        [[ $corder == main ]] || continue   # the ablation's reordered variants use cuckoo_cache_abl/ (1b)
         [[ $v == random* || $v == kmeans* || $v == *centroid ]] && continue
         name="treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
         key="B${B}_r${r}_s${s}"

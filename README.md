@@ -249,6 +249,23 @@ data/<name>_tree/stage3_doc.npy(.ids)
 data/<name>_tree/queries.qrels.tsv, queries.qrels.analyzed.json, qrels.trec
 ```
 
+**Doc order (since 2026-12-04).** The leaf blocks are runs of B consecutive docs, so the doc order decides which docs
+share a block. The main grid runs a two-level k-means order (`tree/make_doc_order.py`) on every generic-layout
+dataset (msmarco, fever, nq, msmarco-v2*, ...): in the tree ablation (5.5b) it beat corpus order by 0.02–0.09
+MRR@10 on FEVER at every L and on MS MARCO up to L=100 (corpus order was 0.01–0.02 better at L=400/800 there), and
+random order everywhere. `prep_tree.sh` then builds the base folder above (index, docmap, Stage 3, queries, one
+shape), the order, and every shape in it:
+
+```
+data/<name>_tree/abl/kmeans/              doc_order.npy, index/docmap.bin, stage3_doc.npy(.ids), B<B>_r<r>_s<s>/
+cuckoo_cache/<name>_kmeans/<shape>/       the runs' Cuckoo tables
+```
+
+It is the same folder and `doc_order.npy` as the ablation's `kmeans` variant. `FORCE=1` does not redo the order
+(delete `doc_order.npy` for a new one). `TREE_ORDER=main` (on every command: `run_all.sh`, the slurm jobs) goes back
+to corpus order in `data/<name>_tree/B*_r*_s*/`. scifact and the original msmarco layout keep their own order.
+The setting is `tree_main_order` in `slurm_common.sh`. Result folder names do not include the order.
+
 msmarco and scifact keep their original index/Stage 3 files; only missing shape dirs are added under
 `data/<name>/pir/` (`--db-only`). Don't use the collaborator's `tree/prepare_data*.py`: they are broken (see
 `datasets/README.md`, Notes).
@@ -475,8 +492,8 @@ a variant name is `[order-]mode`:
 
 | variant | what |
 |---|---|
-| `clustered` | the tree on the main grid's artifacts. scifact: the collaborator's clustered order. **msmarco: the main grid uses the generic layout (`data/msmarco_tree`), i.e. corpus order, not clustered** |
-| `kmeans` | the tree on a two-level k-means doc order (`tree/make_doc_order.py`), msmarco only |
+| `clustered` | the tree on the index's own order. scifact: the collaborator's clustered order. **msmarco / fever: the generic layout (`data/<d>_tree`), i.e. corpus order, not clustered** |
+| `kmeans` | the tree on a two-level k-means doc order (`tree/make_doc_order.py`), msmarco / fever. **Since 2026-12-04 this is the main grid's order** on every generic-layout dataset (`tree_main_order`, below) |
 | `random` | the tree on a random doc order |
 | `bm25final`, `kmeans-bm25final` | same fetches, candidates ranked by exact BM25 of the full query (`-bm25-dir`, postings from `tree/build_bm25_qterms.py`) |
 | `centroid`, `kmeans-centroid` | no Round 1/2: the client keeps the centroid of each run of G consecutive docs, Stage 3 PIR of the c nearest groups, cosine |
