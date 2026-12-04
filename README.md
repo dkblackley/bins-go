@@ -509,7 +509,7 @@ python plotting/tree_ablation_table.py [--coverage] [--wan msmarco=0.4,0.8 --tol
 
 `tree-abl-db` (`datasets/prep_tree_ablation.sh` via `tree_artifacts.slurm`) writes `<data>/abl/<order>/`
 (`doc_order.npy`, `index/docmap.bin`, `stage3_doc.npy(.ids)`, `B*_r*_s*/`, `bm25/`). Cuckoo tables of the
-reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`; `clean_caches.sh` (so every `run_me.sh`) deletes a shape
+reordered variants go to `cuckoo_cache_abl/<ds>_<order>/`; `clean_caches.sh` (every `run_me.sh`, and every tree job as it ends) deletes a shape
 there once all of that order's ablation configs have results and none is queued. `check_runs.sh` knows the method as
 `treeabl` (or `tree-abl`). The grid is small on purpose: one config per dataset (msmarco and fever q4 c128, scifact q8 c20)
 with only L varied, and only the pool size for centroid (30 msmarco + 30 fever + 20 scifact configs). The block-size

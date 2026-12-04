@@ -42,6 +42,8 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 - `run_sim_noram.sh` = `run_all.sh` with `SIMULATE=1 NORAM=1`. It does **not** `git pull`.
 - `run_me.sh`: what the user runs after every fix. It pulls, fixes exec bits, rebuilds `pir_app` if needed, resubmits
   crashed and not-started configs with fresh estimates, cleans caches, and moves the "since" mark. `REAL=1` gives real runs.
+  Every tree job also runs `clean_caches.sh` when it ends: tree caches only, `REAL=1` for a real run, and its own
+  task left out.
 - `check_runs.sh`: read-only status (queue, failed jobs, done/queued/crashed per method and dataset, common errors).
   It writes `logs/check/<timestamp>/<method>_<dataset>_not_done.tsv`; read those on hopper instead of running it.
   `EXPECTED_ONLY=1` lists every config the grids produce (works locally with `module` stubbed; see

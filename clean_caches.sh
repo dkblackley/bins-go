@@ -4,6 +4,10 @@
 #   bash clean_caches.sh                 # dry run: what it would delete and how much (changes nothing)
 #   DO_IT=1 bash clean_caches.sh         # delete
 #   REAL=1 ...                           # judge "finished" by the real runs' results (default: the simulated ones)
+#   CLEAN_ONLY=tree ...                  # only the tree caches (sections 1 and 1b), not the PACMANN graph files
+#   CLEAN_SELF=<jobid>_<task> ...        # don't count this array task as queued/running (a tree job cleaning up as
+#                                          it ends: its own config is finished, its metadata.json written)
+# Every tree job (run_tree_pir_old.slurm) runs it at its end with DO_IT=1 CLEAN_ONLY=tree, REAL=1 for a real run.
 #
 # 1. Tree Cuckoo cache, cuckoo_cache/<dataset>/<shape>/shared/ (one per B/r/s, every config of the shape mmaps it):
 #    deleted once EVERY config of that shape in the tree grid (tree_sweep_grid.sh --list, SWEEP=all) has a
@@ -36,7 +40,8 @@ command -v squeue >/dev/null || { echo "   no squeue here, caches not checked"; 
 # folders queued jobs of this mode will write (compared by folder name) and method|dataset pairs we can't map
 declare -A QNAME=() QBLOCK=() PACRUN=()
 while IFS=$'\t' read -r a b c _; do
-    if [[ "$a" == "?" ]]; then QBLOCK["$b|$c"]=1; elif [[ -n "$a" ]]; then QNAME["$(basename "$a")"]=1; fi
+    if [[ "$a" == "?" ]]; then QBLOCK["$b|$c"]=1
+    elif [[ -n "$a" && ( -z "${CLEAN_SELF:-}" || "$b" != "$CLEAN_SELF" ) ]]; then QNAME["$(basename "$a")"]=1; fi
 done < <(RESULTS_DIR=/x SIMULATE=0 queued_dirs 2>/dev/null; RESULTS_DIR=/x SIMULATE=1 queued_dirs 2>/dev/null)
 # every running pacmann job counts, simulated or real: the caches are shared by both kinds
 while read -r name; do d=${name#pacmann_}; PACRUN["${d%%_*}"]=1; done \
@@ -138,7 +143,9 @@ printf '   tree ablation Cuckoo cache: %d shapes %s, %d kept (configs still to r
 
 # ---- 2. PACMANN graph files
 p_del=0 p_keep=0
-if [[ -d "$PAC_DIR" ]]; then
+if [[ "${CLEAN_ONLY:-}" == tree ]]; then
+    echo "   PACMANN graph files: not checked (CLEAN_ONLY=tree)"
+elif [[ -d "$PAC_DIR" ]]; then
     now=$(date +%s)
     for f in "$PAC_DIR"/*_neigh*_step*_k*; do
         [[ -e "$f" ]] || continue
@@ -152,7 +159,7 @@ if [[ -d "$PAC_DIR" ]]; then
         del "$f"; p_del=$((p_del + 1))
     done
 fi
-printf '   PACMANN graph files (%s): %d %s, %d kept (their job is queued or running)\n' "$PAC_DIR" "$p_del" \
+[[ "${CLEAN_ONLY:-}" == tree ]] || printf '   PACMANN graph files (%s): %d %s, %d kept (their job is queued or running)\n' "$PAC_DIR" "$p_del" \
     "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$p_keep"
 printf '   %s %d GB\n' "$([[ -n "$DO" ]] && echo freed || echo "would free")" $(( kb_total / 1048576 ))
 [[ -n "$DO" ]] || echo "   (dry run: DO_IT=1 bash clean_caches.sh deletes them)"

@@ -178,11 +178,28 @@ run_pid=$!
 CFG_KEY=$(tree_config_key "$B_val" "$r_val" "$s_val" "$L_val" "$q_words_val" "$k_cand_val" "$dataset")${variant:+_abl$variant}$( (( CACHE_HIT )) && echo _cached || echo _build)
 # time limit (SIGTERM 120 s before it, see --signal) or OOM: log it so the next estimate for this config is bigger
 trap 'kill -TERM "$run_pid" 2>/dev/null; record_failure "$USAGE_METHOD" "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" 143 "$SECONDS" timeout; exit 143' TERM
+
+# At the end of every run (finished or failed, not on a timeout: 120 s are left then), delete the tree Cuckoo caches
+# nothing will use again (clean_caches.sh, tree sections only). Same mode as this run: REAL=1 unless SIMULATE=1, so
+# "finished" is judged by this run's own results folder. A shape any queued/running job (simulated or real) still
+# needs is kept; this task itself is left out (CLEAN_SELF), else it would always keep its own shape. One cleanup at a
+# time over all jobs (flock, waits up to 5 min, else skipped: the next job or run_me.sh does it).
+clean_caches_at_end() {
+    local real=1; [[ "${SIMULATE:-0}" == 1 ]] && real=0
+    echo "== clean_caches.sh (REAL=$real, tree caches only)"
+    ( flock -w 300 9 || { echo "   another job is cleaning the caches, skipped"; exit 0; }
+      REAL=$real DO_IT=1 CLEAN_ONLY=tree CLEAN_SELF="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-x}}_${SLURM_ARRAY_TASK_ID:-0}" \
+          RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results}" bash "${ROOT_DIR}/clean_caches.sh"
+    ) 9>"${ROOT_DIR}/logs/.clean_caches.lock" || echo "   clean_caches.sh failed (ignored)"
+}
+
 rc=0
 wait "$run_pid" || rc=$?
 if (( rc != 0 )); then
     echo "pir_app failed with exit code $rc, see $LOG_FILE"
     record_failure "$USAGE_METHOD" "$dataset" "$CFG_KEY" "${OUT_DIR}/time_v.txt" "$rc" "$SECONDS" || true
+    trap - TERM
+    clean_caches_at_end
     exit "$rc"
 fi
 
@@ -196,3 +213,6 @@ echo "Execution finished."
 # Copy SLURM logs into the output directory for reference
 cp "${ROOT_DIR}/logs/Tree_${SLURM_ARRAY_JOB_ID:-}_${SLURM_ARRAY_TASK_ID:-}.out" "${OUT_DIR}/execution.log" || true
 cp "${ROOT_DIR}/logs/Tree_${SLURM_ARRAY_JOB_ID:-}_${SLURM_ARRAY_TASK_ID:-}.err" "${OUT_DIR}/error.log" || true
+
+trap - TERM
+clean_caches_at_end
