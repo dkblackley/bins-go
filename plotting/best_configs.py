@@ -69,6 +69,8 @@ COLUMNS = [
     ('comm_kb',           'sent/q',      fmt_bytes_kb),  # bytes up + down per query
     ('wan_time',          'WAN/q',       fmt_seconds),
     ('lan_time',          'LAN/q',       fmt_seconds),
+    ('wan_time_net',      'WAN net/q',   fmt_seconds),   # network only (SERVER_TIME_IN_NET puts server/q in WAN/LAN)
+    ('server_time',       'server/q',    fmt_seconds),
     ('total_time',        'compute/q',   fmt_seconds),
     ('db_size_mb',        'server DB',   fmt_mb),
     ('maintenance_time',  'preproc',     fmt_seconds),

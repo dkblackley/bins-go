@@ -30,6 +30,15 @@ says "Simulated": "false"; run['timing_source'] = 'real'. Nothing else comes fro
 keep NaN and are counted in MISSING_REAL_TIMINGS; require_real_timings(runs) raises MissingRealTimings for a table
 that must have them. Tiptoe / Coeus are never touched (quality and communication only).
 
+SERVER TIME IN WAN / LAN (default)
+----------------------------------
+With g.SERVER_TIME_IN_NET (default on; SERVER_TIME_IN_NET=0, or pass server_time=False) wan_time and lan_time are
+end-to-end: the per-query real server answer time (real TotalAnswerTime / the real run's NumQueries, so the real and
+simulated query counts needn't match) is added to both, after the offline phase. Bins / pacmann / tree get it from
+REAL TIMINGS; a simulated Tiptoe / Coeus run from its real run (same folder) in REAL_RESULTS_DIRS / EXTRA_RESULTS_DIRS.
+A run with no such real run is dropped (NO_SERVER_TIME lists them). The network-only values stay in wan_time_net /
+lan_time_net, the added time in server_time; the _s1 / _vec split keys stay network-only.
+
 REAL RUNS PER DATASET (off by default)
 --------------------------------------
 On the datasets in g.REAL_DATASETS (empty by default; e.g. "scifact msmarco nq fever") the bins / pacmann / tree runs are read from
@@ -752,7 +761,7 @@ def current_grid_only(nested_data, grid=None):
 
 
 def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallback_simulated=None,
-                 filter_client=None, only_simulated=None, only_grid=None):
+                 filter_client=None, only_simulated=None, only_grid=None, server_time=None):
     """
     Reads every folder's metadata.json in `results_dirs` (one path, a list of
     paths, or None for g.RESULTS_DIRS) with a thread pool. With fallback_simulated
@@ -768,6 +777,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     run is simply missing (it never falls back to a real run).
     only_grid (default g.ONLY_CURRENT_GRID) loads only the bins / pacmann / tree folders listed in
     g.CURRENT_GRID_FILE, see CURRENT GRID FILTER in the module docstring.
+    server_time (default g.SERVER_TIME_IN_NET) adds the real per-query answer time to wan_time / lan_time and drops
+    runs without one, see include_server_time().
     """
     if results_dirs is None:
         results_dirs = g.RESULTS_DIRS
@@ -904,6 +915,8 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     exclude_client_storage(nested_data)
     if g.INCLUDE_PREPROC:
         include_preproc(nested_data)
+    if g.SERVER_TIME_IN_NET if server_time is None else server_time:
+        include_server_time(nested_data)
     print_summary(nested_data)
     return nested_data
 
@@ -1009,6 +1022,72 @@ def ragas_from_simulated(nested_data, simulated_dirs):
     if filled:
         log.info("RAGAS scores taken from the simulated runs of the same configs (RAGAS_FROM_SIMULATED): %s",
                  ', '.join(f'{n} {k}' for k, n in sorted(filled.items())))
+
+# ---- server computation inside WAN / LAN (g.SERVER_TIME_IN_NET)
+NO_SERVER_TIME = {}   # 'method/dataset' -> folders dropped by include_server_time (no real TotalAnswerTime)
+
+
+def _real_answer_time(r, real_dirs):
+    """per-query real answer time (s) for run r, or NaN. A real run uses its own; a simulated bins / pacmann / tree run
+    the one attach_real_timings() copied from its real run; a simulated Tiptoe / Coeus run looks for its real run
+    (same folder, parser says 'real') in real_dirs. Per query = TotalAnswerTime / that run's own NumQueries, so the
+    real and simulated sweeps may use different query counts."""
+    t = r.get('total_time', math.nan)
+    if r.get('source') == 'real' or r.get('timing_source') == 'real':
+        return t
+    if r.get('method') in g.GRID_METHODS:
+        return math.nan
+    for d in real_dirs:
+        p = os.path.join(d, r['folder'], 'metadata.json')
+        if not os.path.exists(p):
+            continue
+        try:
+            meta = json.load(open(p))
+        except ValueError:
+            continue
+        real = PARSERS[r['method']](os.path.basename(r['folder']), meta)
+        if real and real.get('_source') == 'real' and real.get('total_time', -1) >= 0:
+            r['timing_source'] = 'real'
+            r['total_time'] = real['total_time']
+            return real['total_time']
+    return math.nan
+
+
+def include_server_time(nested_data, real_dirs=None):
+    """g.SERVER_TIME_IN_NET: wan_time / lan_time += the per-query real server answer time (see _real_answer_time), so
+    both are end-to-end latencies. Network-only values are kept as wan_time_net / lan_time_net, the answer time added
+    as server_time. Runs with no real answer time are dropped and listed in NO_SERVER_TIME."""
+    if real_dirs is None:
+        real_dirs = list(dict.fromkeys(g.REAL_RESULTS_DIRS + g.EXTRA_RESULTS_DIRS))
+    real_dirs = [d for d in real_dirs if os.path.isdir(d)]
+    if not g.REAL_TIMINGS and not g.REAL_DATASETS:
+        log.warning("SERVER_TIME_IN_NET with REAL_TIMINGS=0: simulated PILLAR / PACMANN runs have no real answer "
+                    "time, so they are all dropped")
+    NO_SERVER_TIME.clear()
+    jobs = [(method, runs) for method, per_dataset in nested_data.items() for runs in per_dataset.values()]
+    flat = [r for _, runs in jobs for r in runs]
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        times = list(pool.map(lambda r: _real_answer_time(r, real_dirs), flat))
+    times = {id(r): t for r, t in zip(flat, times)}
+    kept = Counter()
+    for method, runs in jobs:
+        keep = []
+        for r in runs:
+            t = times[id(r)]
+            if not (isinstance(t, (int, float)) and t >= 0):   # NaN or missing
+                NO_SERVER_TIME.setdefault(f"{method}/{r['dataset']}", []).append(r['folder'])
+                continue
+            for key in ('wan_time', 'lan_time'):
+                r[key + '_net'] = r[key]
+                r[key] = r[key] + t
+            r['server_time'] = t
+            keep.append(r)
+            kept[f"{method}/{r['dataset']}"] += 1
+        runs[:] = keep
+    keys = sorted(set(kept) | set(NO_SERVER_TIME))
+    log.info("SERVER_TIME_IN_NET: real answer time added to WAN / LAN (kept / dropped, no real run): %s",
+             ', '.join(f"{k} {kept[k]}/{len(NO_SERVER_TIME.get(k, []))}" for k in keys) or 'no run')
+
 
 PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes); Coeus has no offline
                                                  # phase, Tiptoe's per-query token is handled in include_preproc too

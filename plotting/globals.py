@@ -161,6 +161,12 @@ EMBED_DB_MB = {
 # always in its comm_kb. Coeus has no offline phase.
 INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '1') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
+# SERVER_TIME_IN_NET (on): wan_time / lan_time also include the server's computation, so they are end-to-end
+# latencies. Every run gets its per-query real answer time (TotalAnswerTime / NumQueries of the REAL run, so a real
+# sweep with another query count than the simulated one still lines up) added to both; a simulated run without a real
+# run that has TotalAnswerTime is dropped. Network-only values stay in wan_time_net / lan_time_net (and the
+# _s1 / _vec split keys stay network-only). load_results.include_server_time. SERVER_TIME_IN_NET=0: network only.
+SERVER_TIME_IN_NET = os.environ.get('SERVER_TIME_IN_NET', '1') != '0'
 FIGURE_DIR = os.path.join(_HERE, 'figures')
 WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only the PDFs land in FIGURE_DIR,
                         # tables are printed to the terminal but no .md / .csv is written (best_configs.py,
