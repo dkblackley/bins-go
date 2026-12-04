@@ -77,9 +77,16 @@ fi
 
 # ---- the main grid's doc order is not the index's (tree_main_order in slurm_common.sh, default k-means)
 # 1. base order (corpus order, as indexed): only the docmap, Stage 3 embeddings and queries, which the reordered build
-#    reads, plus one shape because the builder needs one (the tree ablation's "clustered" anchor, if missing)
-python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$T" --name "$name" --combos 32,32,8 \
-  --workers "$WORKERS" ${FORCE:+--force}
+#    reads, plus one shape because the builder needs one (the tree ablation's "clustered" anchor, if missing).
+#    Skipped when all of that is there: rerunning it rewrites the queries from ../datasets/<name> (msmarco's qrels
+#    file there was deleted on 2026-12-04, which crashed this step) and the docmap (slow at 50M docs).
+if [[ -z "${FORCE:-}" && -s "$T/index_${name}/docmap.bin" && -s "$T/stage3_doc.npy.ids" && -s "$T/queries.qrels.tsv" \
+      && -s "$T/queries.qrels.analyzed.json" && -s "$T/qrels.trec" && -e "$T/B32_r32_s8/stage2/idmap.bin" ]]; then
+  echo "$(date +%T) base order: index, docmap, Stage 3 ids, queries and B32_r32_s8 all there, not rebuilt"
+else
+  python3 tree/build_tree_artifacts.py --dataset-dir "$D" --out "$T" --name "$name" --combos 32,32,8 \
+    --workers "$WORKERS" ${FORCE:+--force}
+fi
 # 2. the order (kept once built, also with FORCE=1: the tree ablation's kmeans variant uses the same doc_order.npy;
 #    delete $T/abl/$order/doc_order.npy to get a new one), then every shape of the grid in it
 R="$T/abl/$order"

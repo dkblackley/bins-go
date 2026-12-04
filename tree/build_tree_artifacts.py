@@ -313,7 +313,13 @@ def write_stats(T, stats, t_start):
 def write_reordered(args, T, idx, N, order):
     """<T>/index/docmap.bin and <T>/stage3_doc.npy(.ids) for the docs in `order` (position j = internal ID order[j]).
     Stage 3 finds a doc's embedding by external ID (the docmap entry; tree bm25.InternalToExternal), so the .ids are
-    the new docmap's IDs and row j is that doc's embedding from the base run's (maybe block-shuffled) file."""
+    the new docmap's IDs and row j is that doc's embedding from the base run's (maybe block-shuffled) file.
+    Skipped (unless --force) when all three exist and are newer than doc_order.npy: then the base run's embeddings
+    are not read at all (msmarco's were deleted on hopper on 2026-12-04, after its k-means Stage 3 was written)."""
+    outs = [f"{T}/index/docmap.bin", f"{T}/stage3_doc.npy", f"{T}/stage3_doc.npy.ids"]
+    if not args.force and all(os.path.exists(p) and os.path.getmtime(p) > os.path.getmtime(args.doc_order) for p in outs):
+        print(f"docmap / stage3: {T} already has them for this order, kept (--force rewrites them)")
+        return
     src = args.docmap_src or f"{idx}/docmap.bin"
     old = np.fromfile(src, dtype="<u8")
     if len(old) != N:
