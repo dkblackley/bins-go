@@ -207,6 +207,7 @@ pacmann_count() { awk -v a="$1" 'BEGIN { n = split(a, P, ","); for (i = 1; i <= 
 
 # submit_groups <method> <dataset> <plan file> <dependencies> <script for normal> <script for bigmem>
 GROUP_JIDS=""   # the job ids the last submit_groups call submitted
+declare -A SHAPE_JID=()   # tree: "B r s" -> <array>_<task> of the shape's first config this run (its table build)
 submit_groups() {   # submit_groups method dataset plan deps normal_script big_script [list prefix]
     local method=$1 d=$2 plan=$3 deps=$4 s_normal=$5 s_big=$6 gb min n f chunk=${MAX_ARRAY:-1000} off
     local prefix="${7:-${method}_${d}}"
@@ -235,6 +236,13 @@ submit_groups() {   # submit_groups method dataset plan deps normal_script big_s
                  --job-name="${method}_${d}_${gb}G$SFX" "$script")
             # which list + offset this array runs, so queued_dirs (slurm_common.sh) can map its tasks to configs
             [[ -n "${DRY_RUN:-}" ]] || printf '%s\t%s\t%s\n' "$jid" "$f" "$off" >> "$SUBMITTED_FILE"
+            if [[ $method == tree ]]; then   # list lines: dataset B r s L q c ...
+                local _d _b _r _s _x _t=0   # _t = array task index of the line
+                while read -r _d _b _r _s _x; do
+                    [[ -n "$_s" && -z "${SHAPE_JID["$_b $_r $_s"]:-}" ]] && SHAPE_JID["$_b $_r $_s"]="${jid}_$_t"
+                    _t=$((_t + 1))
+                done < <(sed -n "$((off + 1)),$((off + m))p" "$f")
+            fi
             echo "  $method  $jid (${gb}G ${min}min $part: $m configs, $(basename "$f")${throttle:+, at most ${limit} at once, after ${TREE_TAIL:-nothing}})"
             (( limit > 0 )) && TREE_TAIL=$jid
             GROUP_JIDS+=" $jid"
@@ -412,15 +420,26 @@ submit_dataset() {
         # Shared Cuckoo cache (tree_plan): the configs that build a shape's tables, and those whose shape is already
         # cached, go first; the rest of each uncached shape are sized as cache hits and wait for the build jobs
         # (afterany). Different list prefixes: group_plan rewrites its list files, and queued jobs still read theirs.
+        # Each waiting config depends only on ITS shape's build task (afterany:<array>_<task>; 2026-12-04: waiting on
+        # every build array of the dataset held ~350 fever configs behind a few 2-day builds of other shapes).
         awk '$(NF-1) !~ /^after:/' "$plan" > "$plan.first"
         awk '$(NF-1) ~ /^after:/' "$plan" > "$plan.after"
+        SHAPE_JID=()
         submit_groups tree "$d" "$plan.first" "$treedb $embed" run_tree_pir_old.slurm run_tree_pir_old.slurm "tree_${d}"
-        local tree_build_jids="$GROUP_JIDS"
         if [[ -s "$plan.after" ]]; then
-            local any="" j
-            for j in $tree_build_jids; do any+=" any:$j"; done
-            echo "  tree     $(grep -c . "$plan.after") configs of shapes being built now: sized as cache hits, after${any:- (no build jobs submitted)}"
-            submit_groups tree "$d" "$plan.after" "$treedb $embed$any" run_tree_pir_old.slurm run_tree_pir_old.slurm "tree_${d}_after"
+            echo "  tree     $(grep -c . "$plan.after") configs of shapes being built now: sized as cache hits, each after its own shape's build task"
+            local sk j aline ab ar as
+            rm -f "$plan.after".by_*
+            while read -r aline; do   # split by the build array of the shape (none: its build wasn't submitted now)
+                read -r _ ab ar as _ <<< "$aline"
+                j=${SHAPE_JID["$ab $ar $as"]:-none}
+                echo "$aline" >> "$plan.after.by_$j"
+            done < "$plan.after"
+            for sk in "$plan.after".by_*; do
+                j=${sk##*.by_}
+                local dep=""; [[ $j != none ]] && dep=" any:$j"
+                submit_groups tree "$d" "$sk" "$treedb $embed$dep" run_tree_pir_old.slurm run_tree_pir_old.slurm "tree_${d}_after_$j"
+            done
         fi
     fi
 
