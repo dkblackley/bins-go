@@ -37,7 +37,8 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 - `datasets/run_all.sh <datasets>`: the whole pipeline, stage by stage (prep, embed, tree-db, bins-index, bins,
   pacmann, tree, tiptoe, coeus; `STAGES=...` picks some). It plans each config's memory/time and submits one job
   array per bucket. It skips configs that already have a `metadata.json` or are already queued.
-  At most `TREE_MAX_RUNNING=8` tree(+ablation) and `PACMANN_MAX_RUNNING=8` PACMANN tasks run at once in total (each
+  On msmarco-v2* only (`THROTTLE_DATASETS`, since 2026-12-04; other datasets run unthrottled),
+  at most `TREE_MAX_RUNNING=8` tree(+ablation) and `PACMANN_MAX_RUNNING=8` PACMANN tasks run at once in total (each
   array gets `%N` and waits, afterany, on the previous array of its kind, including ones already queued).
 - `run_sim_noram.sh` = `run_all.sh` with `SIMULATE=1 NORAM=1`. It does **not** `git pull`.
 - `run_me.sh`: what the user runs after every fix. It pulls, fixes exec bits, rebuilds `pir_app` if needed, resubmits
