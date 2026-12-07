@@ -372,7 +372,7 @@ tree_missing() {   # dataset B r s -> the first missing input file, or nothing i
     [[ "${TREE_VARIANT:-}" == *bm25final ]] && files+=("$BM25_DIR/meta.json")
     # pir_app also reads the dataset's own embeddings at the end (MakeLookup, CosineReRank in main.go)
     local -a embeds; read -ra embeds <<<"$(dataset_embeds "$1")"
-    files+=("${embeds[@]}")
+    files+=("${embeds[@]}" "$(dataset_qrels "$1")")   # and its qrels, for MRR / Recall (msmarco's went missing 2026-12-04)
     for f in "${files[@]}"; do
         [[ -e "$f" ]] || { echo "$f"; return; }
     done

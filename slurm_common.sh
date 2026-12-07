@@ -514,6 +514,14 @@ dataset_embeds() {   # dataset -> the corpus and query embeddings main.go GetDat
     esac
 }
 
+dataset_qrels() {   # dataset -> the qrels main.go GetDatasets reads (MRR, Recall, CandidateRecall)
+    local d=$1 root="${DATASET_DIR:-../../datasets}"
+    case $d in
+        msmarco) echo "$root/msmarco/qrels/qrels.dev.tsv" ;;
+        *)       echo "$root/$d/qrels/test.tsv" ;;
+    esac
+}
+
 bins_missing() {   # dataset [vec] -> the first missing input of pir_app -t bins (paths as in main.go GetDatasets), or nothing
     local d=$1 vec=${2:-} root="${DATASET_DIR:-../../datasets}" f
     local -a need embeds

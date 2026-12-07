@@ -462,6 +462,15 @@ func main() {
 		return
 	}
 
+	// MRR / Recall are computed only after the PIR: without the qrels a run used to finish, write a metadata.json
+	// with no MRR / Recall / CandidateRecall and count as done (msmarco's qrels.dev.tsv was missing on hopper,
+	// 2026-12-07). Fail now instead.
+	if qr, err := bins.LoadQrels(meta.Qrels); err != nil {
+		logrus.Fatalf("qrels: can't load %s: %v", meta.Qrels, err)
+	} else if len(qr) == 0 {
+		logrus.Fatalf("qrels: %s holds no relevance judgements", meta.Qrels)
+	}
+
 	// The embeddings are read in full only after the PIR (MakeLookup, CosineReRank): check now that they are whole,
 	// so a truncated copy fails in seconds instead of at the end of every run (msmarco, 2026-12-04).
 	if !config.Text.Enabled {
@@ -834,16 +843,13 @@ func CosineReRank(results map[string][]string, config *globals.Args) map[string]
 
 	// First, load qrels and queries
 	queries, err := bins.LoadQueries(config.DatasetMeta.Queries)
+	// a failure here must not write a metadata.json without MRR / Recall (it would count as a finished run)
 	if err != nil {
-		logrus.Errorf("Error loading queries: %v", err)
-		logrus.Errorf("from file: %s", config.DatasetMeta.Queries)
-		return results
+		logrus.Fatalf("Error loading queries from %s: %v", config.DatasetMeta.Queries, err)
 	}
 	qrels, err := bins.LoadQrels(config.DatasetMeta.Qrels)
 	if err != nil {
-		logrus.Errorf("Error loading qrels: %v", err)
-		logrus.Errorf("from file: %s", config.DatasetMeta.Qrels)
-		return results
+		logrus.Fatalf("Error loading qrels from %s: %v", config.DatasetMeta.Qrels, err)
 	}
 	bins.Must(err)
 
@@ -856,15 +862,13 @@ func CosineReRank(results map[string][]string, config *globals.Args) map[string]
 
 	docEmbed, err := globals.LoadFloat32MatrixFromNpy(docEmbedPath, int(config.DBSize), int(config.Dimensions))
 	if err != nil {
-		logrus.Errorf("Error loading doc embeddings: %v from file %s", err, docEmbedPath)
-		return results
+		logrus.Fatalf("Error loading doc embeddings from %s: %v", docEmbedPath, err)
 	}
 	logrus.Debugf("Loaded doc embeddings from %s", docEmbedPath)
 
 	queryEmbed, err := globals.LoadFloat32MatrixFromNpy(queryEmbedPath, int(config.QueryNum), int(config.Dimensions))
 	if err != nil {
-		logrus.Errorf("Error loading doc embeddings: %vfrom file %s", err, queryEmbedPath)
-		return results
+		logrus.Fatalf("Error loading query embeddings from %s: %v", queryEmbedPath, err)
 	}
 	logrus.Debugf("Loaded query embeddings from %s", queryEmbedPath)
 
@@ -952,7 +956,7 @@ func CosineReRank(results map[string][]string, config *globals.Args) map[string]
 func TextBM25Metrics(results, reRanked map[string][]string, config *globals.Args) {
 	qrels, err := bins.LoadQrels(config.DatasetMeta.Qrels)
 	if err != nil {
-		logrus.Errorf("Error loading qrels from %s: %v", config.DatasetMeta.Qrels, err)
+		logrus.Fatalf("Error loading qrels from %s: %v", config.DatasetMeta.Qrels, err)
 	}
 	config.Metadata["MRRPreReRank"] = fmt.Sprintf("%.4f", calcMRR(results, qrels))
 	config.Metadata["RecallPreReRank"] = fmt.Sprintf("%.4f", calcRecall(results, qrels))
@@ -1023,8 +1027,7 @@ func candidateRecall(pools map[string][]string, config *globals.Args) {
 	}
 	qrels, err := bins.LoadQrels(config.DatasetMeta.Qrels)
 	if err != nil {
-		logrus.Errorf("CandidateRecall: can't load qrels %s: %v", config.DatasetMeta.Qrels, err)
-		return
+		logrus.Fatalf("CandidateRecall: can't load qrels %s: %v", config.DatasetMeta.Qrels, err)
 	}
 	config.Metadata["CandidateRecall"] = fmt.Sprintf("%.4f", calcRecall(pools, qrels))
 	logrus.Infof("CandidateRecall (recall of the pool before the final ranking): %s", config.Metadata["CandidateRecall"])
