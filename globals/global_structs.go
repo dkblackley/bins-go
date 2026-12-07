@@ -172,6 +172,10 @@ func LoadFloat32MatrixFromNpy(filename string, n int, dim int) ([][]float32, err
 	if diskstore.Enabled { // -noram: map the file instead of reading it onto the heap
 		return diskstore.MmapNpyFloat32(filename, n, dim)
 	}
+	// a truncated file: say so, instead of gonpy's bare "unexpected EOF" once it has read what is there
+	if err := diskstore.CheckNpyFloat32(filename, 0, 0); err != nil {
+		return nil, err
+	}
 	r, err := gonpy.NewFileReader(filename)
 	if err != nil {
 		fmt.Println(err)

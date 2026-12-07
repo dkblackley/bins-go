@@ -462,6 +462,24 @@ func main() {
 		return
 	}
 
+	// The embeddings are read in full only after the PIR (MakeLookup, CosineReRank): check now that they are whole,
+	// so a truncated copy fails in seconds instead of at the end of every run (msmarco, 2026-12-04).
+	if !config.Text.Enabled {
+		type npyNeed struct {
+			path      string
+			rows, dim int // 0: any
+		}
+		need := []npyNeed{{meta.Vectors.CorpusVec, int(*DBSize), int(*dimensions)}, {meta.Vectors.QueryVec, 0, int(*dimensions)}}
+		if *searchType == "tree" {
+			need = append(need, npyNeed{docEmbed, 0, *embedDim}, npyNeed{queryEmbed, 0, *embedDim})
+		}
+		for _, e := range need {
+			if err := diskstore.CheckNpyFloat32(e.path, e.rows, e.dim); err != nil {
+				logrus.Fatalf("embeddings: %v", err)
+			}
+		}
+	}
+
 	qids := getQIDS(config)
 	config.QueryNum = uint(len(qids))
 

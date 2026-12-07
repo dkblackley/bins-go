@@ -486,24 +486,53 @@ bins_noram() {   # dataset vec dpb bs -> exit 0 if this config runs with -noram
     (( gb > NORAM_ABOVE_GB ))
 }
 
+# A .npy file shorter than its header says (an interrupted copy), as "<file> (truncated: X of Y bytes)", or
+# nothing. Reads only the header. pir_app reads the corpus embeddings in full only after the PIR, so a truncated copy
+# made every msmarco run die at its very end (2026-12-04); main.go now checks this up front too.
+npy_truncated() {   # file
+    local f=$1 ver hl off shape dt n=1 x have
+    [[ -f "$f" ]] || return 0
+    [[ "$(head -c 6 "$f" | tail -c 5)" == NUMPY ]] || return 0
+    ver=$(od -An -tu1 -j6 -N1 "$f" | tr -d ' ')
+    if [[ $ver == 1 ]]; then hl=$(od -An -tu2 -j8 -N2 --endian=little "$f" | tr -d ' '); off=$((10 + hl))
+    else hl=$(od -An -tu4 -j8 -N4 --endian=little "$f" | tr -d ' '); off=$((12 + hl)); fi
+    local hdr; hdr=$(head -c "$off" "$f" | tail -c "$hl" | tr -d '\0')
+    shape=$(grep -o "'shape': *([0-9, ]*)" <<<"$hdr" | grep -o '[0-9][0-9]*')
+    dt=$(grep -o "'descr': *'[<>|][a-z][0-9]*'" <<<"$hdr" | grep -o '[0-9]*.$' | tr -d "'")
+    [[ -n "$shape" && -n "$dt" ]] || return 0
+    for x in $shape; do n=$((n * x)); done
+    n=$((off + n * dt)); have=$(stat -Lc %s "$f")
+    (( have >= n )) || echo "$f (truncated: $have of $n bytes)"
+}
+
+dataset_embeds() {   # dataset -> the corpus and query embeddings main.go GetDatasets reads (MakeLookup, CosineReRank)
+    local d=$1 root="${DATASET_DIR:-../../datasets}"
+    case $d in
+        msmarco)    echo "$root/msmarco/msmarco_corpus_embed_f32.npy" "$root/msmarco/msmarco_query_embed_f32.npy" ;;
+        trec-covid) echo "$root/trec-covid/trec_corpus_embed_f32.npy" "$root/trec-covid/trec_query_embed_f32.npy" ;;
+        *)          echo "$root/$d/${d}_corpus_embed_f32.npy" "$root/$d/${d}_query_embed_f32.npy" ;;
+    esac
+}
+
 bins_missing() {   # dataset [vec] -> the first missing input of pir_app -t bins (paths as in main.go GetDatasets), or nothing
     local d=$1 vec=${2:-} root="${DATASET_DIR:-../../datasets}" f
-    local -a need
+    local -a need embeds
     case $d in
         msmarco) need=("$root/index_marco" "$root/msmarco/corpus.jsonl" "$root/msmarco/queries.dev.small.jsonl"
-                       "$root/msmarco/qrels/qrels.dev.tsv" "$root/msmarco/msmarco_corpus_embed_f32.npy"
-                       "$root/msmarco/msmarco_query_embed_f32.npy") ;;
+                       "$root/msmarco/qrels/qrels.dev.tsv") ;;
         trec-covid) need=("$root/index_trec_covid" "$root/trec-covid/corpus.jsonl" "$root/trec-covid/queries.jsonl"
-                       "$root/trec-covid/qrels/test.tsv" "$root/trec-covid/trec_corpus_embed_f32.npy"
-                       "$root/trec-covid/trec_query_embed_f32.npy") ;;
-        *)       need=("$root/index_$d" "$root/$d/corpus.jsonl" "$root/$d/queries.jsonl" "$root/$d/qrels/test.tsv"
-                       "$root/$d/${d}_corpus_embed_f32.npy" "$root/$d/${d}_query_embed_f32.npy") ;;
+                       "$root/trec-covid/qrels/test.tsv") ;;
+        *)       need=("$root/index_$d" "$root/$d/corpus.jsonl" "$root/$d/queries.jsonl" "$root/$d/qrels/test.tsv") ;;
     esac
+    read -ra embeds <<<"$(dataset_embeds "$d")"
+    [[ $vec == text ]] || need+=("${embeds[@]}")   # -text reads no embeddings
     [[ $d == msmarco || $d == scifact || $d == trec-covid ]] || need+=("$root/$d/num_docs.txt")
-    [[ $vec == text ]] && need=("${need[@]/*_embed_f32.npy/}")   # -text reads no embeddings
     for f in "${need[@]}"; do
-        [[ -n "$f" ]] || continue
         [[ -e "$f" ]] || { echo "$f"; return; }
+    done
+    [[ $vec == text ]] && return
+    for f in "${embeds[@]}"; do
+        f=$(npy_truncated "$f"); [[ -z "$f" ]] || { echo "$f"; return; }
     done
 }
 

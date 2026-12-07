@@ -370,8 +370,14 @@ tree_missing() {   # dataset B r s -> the first missing input file, or nothing i
         *) files+=("$LAYOUT_PATH" "$VOCAB" "$STAGE1_DATA" "$STAGE1_IDMAP" "$STAGE2_DATA" "$STAGE2_IDMAP") ;;
     esac
     [[ "${TREE_VARIANT:-}" == *bm25final ]] && files+=("$BM25_DIR/meta.json")
+    # pir_app also reads the dataset's own embeddings at the end (MakeLookup, CosineReRank in main.go)
+    local -a embeds; read -ra embeds <<<"$(dataset_embeds "$1")"
+    files+=("${embeds[@]}")
     for f in "${files[@]}"; do
         [[ -e "$f" ]] || { echo "$f"; return; }
+    done
+    for f in "$DOC_EMBED" "$QUERY_EMBED" "${embeds[@]}"; do   # a truncated copy (msmarco, 2026-12-04)
+        f=$(npy_truncated "$f"); [[ -z "$f" ]] || { echo "$f"; return; }
     done
     # an empty query list counts as missing (msmarco's was written empty on 2026-11-10: every run answered 0 queries),
     # so run_all.sh queues the tree-db job that rewrites it
