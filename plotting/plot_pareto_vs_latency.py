@@ -50,53 +50,51 @@ BEST_N = 5              # configs per method, picked by select_configs.py exactl
 SELECT_COST = 'wan_time'   # what select_configs.py ranks the BEST_N picks by (cheaper is better):
                         #   'wan_time'         the plotted WAN latency, i.e. with g.INCLUDE_PREPROC on the
                         #                      offline phase amortized per query (the default)
-                        #   'wan_time_online'  online WAN only, the cost the picks (and their RAGAS runs,
-                        #                      which exist for those picks only) were chosen by before.
+                        #   'wan_time_online'  online WAN only, what the picks were ranked by before 2026-12-01
+                        #                      (RAGAS exists for those picks too).
                         #                      Methods with no online-only value (Coeus: no offline phase,
                         #                      or INCLUDE_PREPROC off) fall back to 'wan_time'
-RAGAS_STAND_INS = True  # TEMPORARY (2026-12-01), until RAGAS has run on every new pick: in the RAGAS panels
-                        # (RAGAS_KEYS), a pick with no RAGAS scores is replaced by the same method's run that
-                        # has them and whose amortized WAN is closest (see ragas_stand_ins). MRR / Recall
-                        # panels always show the picks themselves. Once no pick needs a stand-in, make_plots
-                        # raises, so this and ragas_stand_ins() get deleted rather than left lying around
-RAGAS_KEYS = ('answer_relevancy', 'faithfulness')
 SHOW_TIPTOE = True      # False leaves Tiptoe out entirely: no points, not in the global frontier, not in the legend
 SHOW_COEUS = True       # same for Coeus
 METHOD_FILTERS = {}     # method -> fixed run keys, e.g. {'bins': {'vec': 1}} to only use single-DB bins runs
-LOG_X = True
+LOG_X = True            # False: a linear x axis, from X_AXES where it has the (dataset, x key), else fitted
+                        # to the data. True: X_LOG_AXES first, then X_AXES (e.g. scifact stays linear)
+SERVER_TIME_IN_WAN = True   # running this file on its own: WAN = network + real server computation
+                            # (load_results.with_server_time). From main.py, the switch above the call there decides
 
 Y_LIM = None            # fallback for any (dataset, metric) not listed in Y_LIMS: None fits the data
                         # (what the new datasets get), or a (lo, hi) for every unlisted panel
 Y_LIMS = {              # per-(dataset, metric) ranges, so each plot fills its axes. Ends and steps
                         # are picked so every tick is exact at Y_TICK_DP decimals (0.125 would print 0.12),
-                        # and the error bars of the outlined points fit inside
+                        # and the error bars of the outlined points fit inside. msmarco / fever: 5 ticks
+                        # (4 steps) holding the whole frontier, bars included, and a point of every method
     ('msmarco', 'mrr'): (0.12, 0.36),
     ('scifact', 'mrr'): (0.55, 0.7),
-    ('msmarco', 'recall'): (0.15, 0.6),
+    ('msmarco', 'recall'): (0.2, 0.6),
     ('scifact', 'recall'): (0.74, 0.86),
-    ('msmarco', 'answer_relevancy'): (0.58, 0.82),
+    ('msmarco', 'answer_relevancy'): (0.6, 0.84),
     ('scifact', 'answer_relevancy'): (0.525, 0.75),
-    ('msmarco', 'faithfulness'): (0.78, 0.92),
+    ('msmarco', 'faithfulness'): (0.75, 0.95),
     ('scifact', 'faithfulness'): (0.55, 0.76),
     ('fever', 'mrr'): (0.3, 0.9),
-    ('fever', 'recall'): (0.3, 0.9),
-    ('fever', 'answer_relevancy'): (0.48, 0.78),
-    ('fever', 'faithfulness'): (0.77, 0.89),
+    ('fever', 'recall'): (0.35, 0.95),
+    ('fever', 'answer_relevancy'): (0.4, 0.8),
+    ('fever', 'faithfulness'): (0.75, 0.9),
 }
 Y_TICK_STEP = 0.1       # one gridline and one label every 0.1
 Y_TICK_STEPS = {
-('msmarco', 'mrr'): 0.08,
+('msmarco', 'mrr'): 0.06,
 ('scifact', 'mrr'): 0.05,
 ('scifact', 'recall'): 0.04,
-('msmarco', 'recall'): 0.15,
-('msmarco', 'faithfulness'): 0.045,
-('msmarco', 'answer_relevancy'): 0.08,
+('msmarco', 'recall'): 0.1,
+('msmarco', 'faithfulness'): 0.05,
+('msmarco', 'answer_relevancy'): 0.06,
 ('scifact', 'answer_relevancy'): 0.075,
 ('scifact', 'faithfulness'): 0.07,
-('fever', 'mrr'): 0.2,
-('fever', 'recall'): 0.2,
+('fever', 'mrr'): 0.15,
+('fever', 'recall'): 0.15,
 ('fever', 'answer_relevancy'): 0.1,
-('fever', 'faithfulness'): 0.04,
+('fever', 'faithfulness'): 0.05,
 }       # per-(dataset, metric) steps, overriding Y_TICK_STEP
 Y_GROW = False           # widen a Y_LIMS range (by whole tick steps) when a point would fall outside
                         # it, e.g. a baseline below the range picked for our methods. Logged when it happens
@@ -124,7 +122,7 @@ GLOBAL_FRONTIER = True  # the frontier over ALL methods pooled together, i.e. th
                         # comparison across methods
 GLOBAL_COLOR = '#000000'
 GLOBAL_LINESTYLE = '-'
-GLOBAL_WIDTH = g.LINE_WIDTH + 0.5
+GLOBAL_WIDTH = g.LINE_WIDTH
 GLOBAL_LABEL = 'Pareto Frontier'
 
 METHOD_LINES = False    # also join each method's own frontier, one line per method. False leaves
@@ -135,7 +133,7 @@ LINE_WIDTH = g.LINE_WIDTH
 
 MARKER = 'o'            # every point's shape: colour alone carries the method
 PER_METHOD_MARKERS = False   # True takes each method's shape from g.METHOD_MARKERS instead
-MARKER_SIZE = 5         # in points: big enough to read the shape, not just the colour
+MARKER_SIZE = g.MARKER_SIZE         # in points: big enough to read the shape, not just the colour
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
 FRONTIER_EDGE = 0.6     # black outline around the points on the global frontier, in points
@@ -158,10 +156,18 @@ CI_OUTLINE_COLOR = FRONTIER_EDGE_COLOR   # (0 = none); on-frontier bars always t
 CI_IN_RANGE = False     # True lets Y_GROW widen a panel's range to fit the bar ends too, not just the
                         # points (with fixed Y_LIMS a bar past the edge is otherwise cut off)
 
+METHOD_ON_TOP = True    # where markers of different methods overlap, they stack in legend order: the
+                        # first legend entry (Bin) on top, then Tree, PACMANN, ... down to the last.
+                        # Applies to every marker, faded or outlined, and an outlined point's bars
 Y_ON_TOP = True         # where markers overlap, the one higher up the y axis is drawn on top: each
-                        # marker's zorder gets a nudge (under Y_ON_TOP_NUDGE) from its y within the panel
-Y_ON_TOP_NUDGE = 0.4    # kept under 0.5, so markers stay between the CI bars (1.5) and anything at 2.5+.
-                        # An outlined frontier point and its bars move up together
+                        # marker's zorder gets a nudge from its y within the panel. With METHOD_ON_TOP
+                        # this only orders the markers of one method among themselves
+FADED_ON_TOP = False    # POINTS = 'fade': False draws every solid (frontier) marker over every faded
+                        # (dominated) one, whatever the methods. True puts the faded ones on top instead.
+                        # METHOD_ON_TOP / Y_ON_TOP then order the markers within each of the two groups
+Z_SPAN = 0.45           # all of the zorder room those two take, above the base of 2: kept under 0.5, so
+                        # markers stay between the CI bars (1.5) and anything at 2.5+. An outlined
+                        # frontier point and its bars move up together
 
 SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the spread of the
                         # data) are the same point: one marker, and no line drawn between them
@@ -180,42 +186,62 @@ MAIN_WAN_AXIS = (0.3, 12.0, (0.3, 1, 3, 12))   # amortized WAN (g.INCLUDE_PREPRO
                                                # starts and ends on a labelled tick. Every 1/2/5 tick would
                                                # crowd a half-width panel
 X_LOG_AXES = {          # (dataset, x key) -> (lo, hi, ticks): a log x axis with these limits and
-    ('msmarco', 'wan_time'): MAIN_WAN_AXIS,   # exactly these ticks. Log, as the configs span ~2 decades
-    ('fever', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # and the cheap end would be squashed on a
+    # ('msmarco', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # exactly these ticks. Log, as the configs span ~2 decades
+    # ('msmarco', 'wan_time'): MAIN_WAN_AXIS,   # exactly these ticks. Log, as the configs span ~2 decades
+    # ('msmarco', 'wan_time'): (0.25, 25.0, (0.25, 1, 5, 25)),   # whole Pareto frontier (0.66 .. 10.87 s), no Coeus
+    # ('msmarco', 'wan_time'): (0.25, 256.0, (0.25, 1, 4, 16, 64, 256)),   # 6 ticks, x4 each: the whole frontier
+    #                                                            # (0.66 .. 15.4 s) and every method, Coeus' cheapest at 111.9 s
+    # ('msmarco', 'wan_time'): (0.5, 16.0, (0.5, 1, 2, 4, 8, 16)),   # 6 ticks, x2 each: frontier tops out at
+    #                                                            # 15.4 s, so its last marker is cut off at 16
+    ('msmarco', 'wan_time'): (0.5, 20.0, (0.5, 1, 2, 5, 10, 20)),   # 6 ticks, 1/2/5: the whole frontier
+    #                                                            # (0.66 .. 15.4 s) with room at the top, no Coeus
+    # ('msmarco', 'wan_time'): (0.6, 150.0, (0.6, 4, 25, 150)),  # every method has a point (Coeus' cheapest is 111.9 s)
+    # ('fever', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # and the cheap end would be squashed on a
+    ('fever', 'wan_time'): (0.1, 30.0, (0.1, 0.3, 1, 3, 10, 30)),   # 6 ticks: the whole frontier (0.229 .. 13.9 s)
+    #                                                            # and every method, Coeus' cheapest at 18.98 s
+    # ('fever', 'wan_time'): (0.1, 100.0, (0.1, 1, 10, 100)),    # whole Pareto frontier (0.229 .. 552.9 s: the top is
+    #                                                            # Coeus on answer relevancy, then Tree at 13.9 s on recall)
+    # ('fever', 'wan_time'): (0.2, 25.0, (0.2, 1, 5, 25)),       # every method has a point (Coeus' cheapest is 18.98 s);
+    #                                                            # loses the 552.9 s Coeus frontier point
 }                                             # linear axis. FEVER starts lower: its cheapest Bin (0.221 s,
                                               # on the frontier) would be cut off at 0.3. A log axis can't
                                               # start at 0
 
 X_AXES = {              # (dataset, x key) -> (lo, hi, step): a plain (not log) x axis with these
-    ('scifact', 'wan_time'): (0.0, 0.6, 0.2),   # limits and a tick every step. Anything in neither
-}                                               # falls back to EVEN_LOG_X_TICKS / LOG_X
+    ('scifact', 'wan_time'): (0.0, 0.6, 0.2),   # limits and a tick every step. With LOG_X on, only for what
+                                                # X_LOG_AXES leaves out; with it off, for everything listed.
+                                                # Anything in neither falls back to EVEN_LOG_X_TICKS / LOG_X
+    ('msmarco', 'wan_time'): (0.0, 20.0, 4.0),  # LOG_X off: 6 ticks, the whole frontier (0.66 .. 15.4 s), no Coeus
+    ('fever', 'wan_time'): (0.0, 20.0, 4.0),    # LOG_X off: 6 ticks, the whole frontier (0.229 .. 13.9 s) and
+                                                # Coeus' cheapest (18.98 s), as on the log axis
+}
 
 X_LABELS = {                           # overrides g.label()
     'comm_kb': 'Bytes Sent',           # the ticks carry the unit (KB/MB/GB)
     'total_time': 'Computation (ms)',  # ticks are drawn in ms (ms_tick), the data stays in s
 }
 
-GRID_FIG_SIZE = (2.0 * g.FIG_SIZE[0], 1.6 * g.FIG_SIZE[1])
+GRID_FIG_SIZE = (2.0 * g.FIG_SIZE[0], 1.5 * g.FIG_SIZE[1])
 # (width, height) in inches for one dataset's figure: two single plots wide,
 # plus room for a title, the latency label and the legend
 
-PANEL_GAP = 0.1   # space between the left and right panels, as a fraction of the figure width (matplotlib's default is 0.02)
-ROW_GAP = 0.0    # space between the top and bottom panels, as a fraction of the figure height
+PANEL_GAP = -0.05   # space between the left and right panels, as a fraction of the figure width (matplotlib's default is 0.02)
+ROW_GAP = -0.05    # space between the top and bottom panels, as a fraction of the figure height
 
 X_TICK_SUBS = (1.0, 2.0, 5.0)   # label these points in each decade: ..., 0.02, 0.05, 0.1, 0.2, ...
 
-TICK_SIZE = 8   # tick labels in this figure only (g.TICK_SIZE is 12 everywhere else)
+TICK_SIZE = g.TICK_SIZE   # tick labels in this figure only (g.TICK_SIZE is 12 everywhere else)
 
 Y_LABEL_Y = (0.42, 0.2)   # height of each metric name up its own panel, one per row (top, bottom),
                            # 0 = bottom of the panel, 1 = top (raise a number to move that row's labels up)
-Y_LABEL_PAD = 4            # gap between the metric name and the y tick labels, in points
+Y_LABEL_PAD = 2            # gap between the metric name and the y tick labels, in points
 Y_LABEL_X = -0.3          # x of every metric name, as a fraction of its panel's width (0 = the
                            # y axis, negative = left of it). Pinned rather than left to Y_LABEL_PAD
                            # because matplotlib places the label off the widest tick label, so a
                            # panel with wider ticks ('0.96' vs '0.3') would sit further out than
                            # the rest. None restores the automatic placement from Y_LABEL_PAD.
 
-X_LABEL_SIZE = g.FONT_SIZE + 2   # the one latency label centred under the figure (fig.supxlabel)
+X_LABEL_SIZE = g.FONT_SIZE + 2   # Because it is just one single label, make it bigger
 SUP_X_LABELS = {'wan_time': 'WAN Latency (s)'}   # its text per x key; others fall back to x_label()
 X_LOG_SUFFIX = ' (log)'          # added to it when the x axis is on a log scale
 
@@ -226,8 +252,8 @@ LEGEND_ROWS = None
 # from g.METHOD_LEGEND_LABELS) or 'global'. Methods with no point in the figure (e.g.
 # a baseline only run on one dataset) are left out, as is 'global' while it is off
 LEGEND_ROW_MAX = 3
-LEGEND_MARKER_SIZE = 5          # markers in the legend, where they need less room
-LEGEND_STYLE = dict(handlelength=0.5, fontsize=10)   # on top of g.LEGEND_STYLE /
+LEGEND_MARKER_SIZE = g.MARKER_SIZE          # markers in the legend, where they need less room
+LEGEND_STYLE = dict(handlelength=0.75, fontsize=g.LEGEND_SIZE)   # on top of g.LEGEND_STYLE /
                                                      # g.METHOD_LEGEND_STYLE
 
 # ==========================================
@@ -244,24 +270,24 @@ ROW_Y_LABELS = 'per_axis'          # where the metric names go, rotated on the y
                                  #   'shared'    one big label per column, centred on the whole column
                                  #               (spanning every row)
                                  #   'per_axis'  a smaller label on every panel's own y axis
-ROW_Y_LABEL_SIZE = {'shared': 14, 'per_axis': 10}   # their font size, per ROW_Y_LABELS
+ROW_Y_LABEL_SIZE = {'shared': g.FONT_SIZE + 1, 'per_axis': g.FONT_SIZE}   # their font size, per ROW_Y_LABELS
 ROW_PER_AXIS_LABEL_Y = 0.42      # 'per_axis' only: height of each label up its panel (0 = bottom, 1 = top),
                                  # a little under the middle so the arrow above it stays inside the panel
 ROW_PER_AXIS_LABEL_YS = {'faithfulness': 0.35}   # per-metric overrides of ROW_PER_AXIS_LABEL_Y: 'Faithfulness'
                                  # is the longest name, so it sits higher to keep clear of the bottom
 ROW_TITLE = 'PPRAG Comparison'   # None for no title
-ROW_TITLE_PAD = 0.12              # space between the bottom of ROW_TITLE and the top of the plots, in inches
+ROW_TITLE_PAD = 0.02              # space between the bottom of ROW_TITLE and the top of the plots, in inches
                                  # (the figure grows by it, so the panels keep their size)
-ROW_TITLE_SIZE = 16
-ROW_PANEL_SIZE = (1.4, 0.75)     # (width, height) of one panel's cell, in inches, tick labels and y label
+ROW_TITLE_SIZE = g.SUP_TITLE_SIZE
+ROW_PANEL_SIZE = (g.FIG_SIZE[0], g.FIG_SIZE[1])     # (width, height) of one panel's cell, in inches, tick labels and y label
                                  # included; the title, latency label and legend are added on top of that
-ROW_PANEL_GAP = 0.02             # space between columns, as a fraction of the figure width
-ROW_ROW_GAP = 0.12               # space between rows, as a fraction of the figure height
-ROW_TICK_SIZE = 10               # tick labels in row mode
-ROW_DATASET_STRIP = 0.2          # width of the strip down the left that holds the dataset names, in inches
-ROW_DATASET_SIZE = 12            # the dataset names
+ROW_PANEL_GAP = -1.0             # space between columns, as a fraction of the figure width
+ROW_ROW_GAP = -1.0              # space between rows, as a fraction of the figure height
+ROW_TICK_SIZE = g.TICK_SIZE               # tick labels in row mode
+ROW_DATASET_STRIP = 0.05          # width of the strip down the left that holds the dataset names, in inches
+ROW_DATASET_SIZE = g.FONT_SIZE            # the dataset names
 ROW_DATASET_WEIGHT = 'bold'      # 'normal' for regular Times New Roman
-ROW_LEGEND_ROWS = None           # legend lines in row mode, LEGEND_ROWS-style; None takes g.METHOD_LEGEND_ROWS
+ROW_LEGEND_ROWS = [['bins', 'tree', 'pacmann', 'coeus', 'tiptoe', 'global']]           # legend lines in row mode, LEGEND_ROWS-style; None takes g.METHOD_LEGEND_ROWS
                                  # ('Bin  Tree', then 'PACMANN  Coeus  Tiptoe') and adds the frontier to
                                  # the last line, unless that line already holds ROW_LEGEND_ROW_MAX entries
 ROW_LEGEND_ROW_MAX = 4
@@ -451,53 +477,6 @@ def method_runs(nested_data, dataset, best_n=BEST_N):
     return per_method
 
 
-def has_ragas(run):
-    return all(pu.is_number(run.get(key)) for key in RAGAS_KEYS)
-
-
-def amortized(run, method):
-    """True when run['wan_time'] has the offline phase in it (Coeus has none, so its WAN is always complete)."""
-    return method == 'coeus' or bool(run.get('preproc_included'))
-
-
-def ragas_stand_ins(nested_data, dataset, picked):
-    """
-    TEMPORARY (RAGAS_STAND_INS). ({method: runs for the RAGAS panels}, number of stand-ins used): each pick
-    without RAGAS swapped for the same method's run on this dataset that has RAGAS and whose amortized WAN is
-    closest to the pick's (in log space, as on the axis). Each candidate is used once where possible, picks in
-    order of WAN; when a method runs out of unused candidates (Tiptoe: 2 RAGAS runs for 5 picks on FEVER) one
-    is reused and drawn as one point. Candidates must have the offline phase baked into wan_time.
-    """
-    if not g.INCLUDE_PREPROC:
-        raise RuntimeError("RAGAS_STAND_INS matches stand-ins on amortized WAN, but g.INCLUDE_PREPROC is off "
-                           "(wan_time is online only): turn INCLUDE_PREPROC on, or RAGAS_STAND_INS off")
-    out, used_total = {}, 0
-    for method, picks in picked.items():
-        pool = pu.get_runs(nested_data, method, dataset, k=K, **METHOD_FILTERS.get(method, {}))
-        candidates = [r for r in pool if has_ragas(r) and amortized(r, method) and pu.is_number(r.get('wan_time'))
-                      and not any(r is p for p in picks)]
-        missing = sorted((r for r in picks if not has_ragas(r)), key=lambda r: r['wan_time'])
-        unused, swap = list(candidates), {}
-        for run in missing:
-            choices = unused or candidates
-            if not choices:
-                pu.log.warning("ragas stand-in: %s/%s has no run with RAGAS to stand in for %s, left out of the "
-                               "RAGAS panels", method, dataset, run['folder'])
-                continue
-            best = min(choices, key=lambda r: abs(math.log(r['wan_time'] / run['wan_time'])))
-            if any(r is best for r in unused):
-                unused = [r for r in unused if r is not best]
-            else:
-                pu.log.warning("ragas stand-in: %s/%s ran out of unused RAGAS runs, %s reused",
-                               method, dataset, best['folder'])
-            swap[id(run)] = best
-            pu.log.warning("ragas stand-in: %-8s %-8s %s (wan=%.3g s, no RAGAS) -> %s (wan=%.3g s, amortized)",
-                           method, dataset, run['folder'], run['wan_time'], best['folder'], best['wan_time'])
-        used_total += len(swap)
-        out[method] = [swap.get(id(r), r) for r in picks]
-    return out, used_total
-
-
 def marker_for(method):
     """The shape of one method's points: MARKER for everyone, unless PER_METHOD_MARKERS."""
     return g.METHOD_MARKERS[method] if PER_METHOD_MARKERS else MARKER
@@ -543,19 +522,31 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_S
     y_lo = min((r[y_key] for r in pooled), default=0.0)
     y_span = max((r[y_key] for r in pooled), default=0.0) - y_lo
 
-    def nudge(run):
-        """Y_ON_TOP's zorder nudge for one run: 0 at the panel's lowest y, Y_ON_TOP_NUDGE at its highest."""
-        return Y_ON_TOP_NUDGE * (run[y_key] - y_lo) / y_span if Y_ON_TOP and y_span else 0.0
+    layers = method_layers(runs_by_method)   # method -> 0 (bottom) .. n - 1 (top)
+    band = Z_SPAN / 2 if POINTS == 'fade' else Z_SPAN   # faded and solid markers get a band each
+    slot = band / max(len(layers), 1) if METHOD_ON_TOP else band   # one method's share of a band
 
-    def draw_markers(runs, method, size=MARKER_SIZE, **kwargs):
+    def nudge(run, method, faded=False):
+        """How far above the base zorder of 2 one run's marker sits: the band of its group
+        (FADED_ON_TOP: faded over solid, or under), its method's slot in that band
+        (METHOD_ON_TOP), plus Y_ON_TOP's nudge from its y within that slot (0 at the panel's
+        lowest y, most of the slot at its highest, so it never reaches the next method's)."""
+        z = band if POINTS == 'fade' and faded == FADED_ON_TOP else 0.0
+        if METHOD_ON_TOP:
+            z += layers[method] * slot
+        if Y_ON_TOP and y_span:
+            z += 0.9 * slot * (run[y_key] - y_lo) / y_span
+        return z
+
+    def draw_markers(runs, method, size=MARKER_SIZE, faded=False, **kwargs):
         """The runs' markers: one line, or with Y_ON_TOP one marker each, nudged up in
         zorder by its y, so where two overlap the higher one is on top."""
         style = marker_style(method, size)
-        if not Y_ON_TOP:
+        if not Y_ON_TOP and not METHOD_ON_TOP and POINTS != 'fade':
             draw(runs, linestyle='none', **style, **kwargs)
             return
         for run in runs:
-            draw([run], linestyle='none', **{**style, 'zorder': style['zorder'] + nudge(run)}, **kwargs)
+            draw([run], linestyle='none', **{**style, 'zorder': style['zorder'] + nudge(run, method, faded)}, **kwargs)
 
     def draw_outlined(run, method):
         """
@@ -568,7 +559,7 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_S
         which bars belong to which point. The visible outline is FRONTIER_EDGE
         wide all round, as a marker edge of that width would be.
         """
-        color, edge, z = g.METHOD_COLORS[method], FRONTIER_EDGE, 2 + nudge(run)
+        color, edge, z = g.METHOD_COLORS[method], FRONTIER_EDGE, 2 + nudge(run, method)
         for layer, (paint, grow) in enumerate(((FRONTIER_EDGE_COLOR, edge), (color, 0.0))):
             zorder = z + layer * 1e-9   # the colour just over its own outline, under any point above
             if ci_keys:
@@ -614,7 +605,7 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_S
         if faded:
             if CI_POINTS == 'all':
                 draw_ci(faded, color, alpha=CI_ALPHA * DOMINATED_ALPHA)
-            draw_markers(faded, method, MARKER_SIZE * DOMINATED_SIZE, alpha=DOMINATED_ALPHA)
+            draw_markers(faded, method, MARKER_SIZE * DOMINATED_SIZE, faded=True, alpha=DOMINATED_ALPHA)
         outlined = [r for r in shown if id(r) in global_front]
         plain = [r for r in shown if id(r) not in global_front]
         draw_ci(plain, color)
@@ -629,24 +620,29 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_S
         for run in outlined:
             draw_outlined(run, method)
 
-    if (dataset, x_key) in X_LOG_AXES:
+    def warn_outside(lo, hi):
+        outside = [x for x in plotted if not lo <= x <= hi]
+        if outside:
+            pu.warn_once("pareto_comparison: %s/%s has %d point(s) outside the x axis (%g, %g), e.g. %g",
+                         dataset, x_key, len(outside), lo, hi, outside[0])
+
+    if LOG_X and (dataset, x_key) in X_LOG_AXES:
         lo, hi, ticks = X_LOG_AXES[(dataset, x_key)]
         ax.set_xscale('log')
         ax.set_xlim(lo, hi)
         ax.xaxis.set_major_locator(ticker.FixedLocator(ticks))
         ax.xaxis.set_major_formatter(ticker.FuncFormatter(decimal_tick))
         ax.xaxis.set_minor_locator(ticker.NullLocator())
-        outside = [x for x in plotted if not lo <= x <= hi]
-        if outside:
-            pu.warn_once("pareto_comparison: %s/%s has %d point(s) outside the x axis (%g, %g), e.g. %g",
-                         dataset, x_key, len(outside), lo, hi, outside[0])
+        warn_outside(lo, hi)
     elif (dataset, x_key) in X_AXES:
         lo, hi, step = X_AXES[(dataset, x_key)]
         ax.set_xlim(lo, hi)
-        ax.xaxis.set_major_locator(ticker.MultipleLocator(step))
-        ax.xaxis.set_major_formatter(ticker.FormatStrFormatter('%.1f'))   # 0.0, 0.5, 1.0, ...
+        n = math.floor((hi - lo) / step + 1e-6)   # counted from lo, rounded as on the y axis
+        ax.xaxis.set_major_locator(ticker.FixedLocator([round(lo + i * step, 10) for i in range(n + 1)]))
+        ax.xaxis.set_major_formatter(ticker.FuncFormatter(decimal_tick))   # 0, 4, 8 / 0, 0.2, 0.4
         ax.xaxis.set_minor_locator(ticker.NullLocator())
-    elif x_key in EVEN_LOG_X_TICKS:
+        warn_outside(lo, hi)
+    elif LOG_X and x_key in EVEN_LOG_X_TICKS:
         even_log_ticks(ax, x_key, plotted)
     elif LOG_X:
         ax.set_xscale('log')
@@ -674,6 +670,20 @@ def draw_panel(ax, runs_by_method, dataset, y_key, x_key=X_KEY, tick_size=TICK_S
     ax.yaxis.set_major_locator(ticker.FixedLocator([round(lo + i * step, 10) for i in range(n + 1)]))
     ax.yaxis.set_major_formatter(ticker.FuncFormatter(trim_tick))
     return drawn
+
+
+def method_layers(runs_by_method):
+    """
+    {method: layer} for METHOD_ON_TOP, 0 the bottom: the reverse of the legend order
+    (LEGEND_ROWS, or ROW_LEGEND_ROWS in ROW_MODE, read row by row), so the first legend
+    entry is drawn on top. Methods not in the legend go under all of them, in g.METHOD_ORDER.
+    """
+    rows = legend_rows(set(g.METHOD_ORDER), *((ROW_LEGEND_ROWS, ROW_LEGEND_ROW_MAX) if ROW_MODE
+                                             else (LEGEND_ROWS, LEGEND_ROW_MAX)))
+    order = [e for row in rows for e in row if e in g.METHOD_ORDER]
+    order += [m for m in g.METHOD_ORDER if m not in order]
+    order = [m for m in order if m in runs_by_method]   # top first
+    return {m: len(order) - 1 - i for i, m in enumerate(order)}
 
 
 def y_range(dataset, y_key, ys, step):
@@ -776,15 +786,6 @@ def combined_legend(fig, drawn, rows=None):
     return legends
 
 
-def dataset_panels(nested_data, dataset):
-    """(y key -> {method: runs} for that panel, number of RAGAS stand-ins used) for one dataset:
-    the BEST_N picks, with RAGAS_STAND_INS swapped in for the RAGAS panels."""
-    picked = method_runs(nested_data, dataset)
-    ragas_picked, stand_ins = (ragas_stand_ins(nested_data, dataset, picked) if RAGAS_STAND_INS
-                               else (picked, 0))
-    return (lambda y_key: ragas_picked if y_key in RAGAS_KEYS else picked), stand_ins
-
-
 def plot_rows(nested_data, datasets, x_key=X_KEY):
     """
     ROW_MODE: one figure, a row per dataset and a ROW_Y_KEYS column per metric. The metric
@@ -796,19 +797,17 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
     the dataset names sit in a narrow subfigure of their own, each one pinned (by a blended
     transform) to the vertical middle of its row, so it follows wherever the layout puts it.
     """
-    rows = []   # (dataset, panel_runs)
-    stand_ins = 0
+    rows = []   # (dataset, {method: runs})
     for dataset in datasets:
-        panel_runs, used = dataset_panels(nested_data, dataset)
-        if not any(pu.metrics_with_data(panel_runs(y), x_key, [y]) for y in ROW_Y_KEYS):
+        runs = method_runs(nested_data, dataset)
+        if not any(pu.metrics_with_data(runs, x_key, [y]) for y in ROW_Y_KEYS):
             pu.log.warning("pareto_comparison_rows: %s has no run with %s and any of %s, row left out",
                            dataset, x_key, ROW_Y_KEYS)
             continue
-        rows.append((dataset, panel_runs))
-        stand_ins += used
+        rows.append((dataset, runs))
     if not rows:
         pu.log.warning("pareto_comparison_rows: no dataset to draw, no figure")
-        return 0
+        return
 
     if ROW_Y_LABELS not in ROW_Y_LABEL_SIZE:
         raise ValueError(f"ROW_Y_LABELS is {ROW_Y_LABELS!r}, expected one of {list(ROW_Y_LABEL_SIZE)}")
@@ -824,13 +823,13 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
     drawn, shared = set(), []
     label_size = ROW_Y_LABEL_SIZE[ROW_Y_LABELS]
     for c, (col, y_key) in enumerate(zip(columns, ROW_Y_KEYS)):
-        for r, (dataset, panel_runs) in enumerate(rows):
+        for r, (dataset, runs) in enumerate(rows):
             ax = axes[r][c]
-            if not pu.metrics_with_data(panel_runs(y_key), x_key, [y_key]):
+            if not pu.metrics_with_data(runs, x_key, [y_key]):
                 pu.warn_once("pareto_comparison_rows: %s has no run with %s, panel left empty", dataset, y_key)
                 ax.set_axis_off()
                 continue
-            drawn |= draw_panel(ax, panel_runs(y_key), dataset, y_key, x_key, tick_size=ROW_TICK_SIZE)
+            drawn |= draw_panel(ax, runs, dataset, y_key, x_key, tick_size=ROW_TICK_SIZE)
             if ROW_Y_LABELS == 'per_axis':
                 g.add_arrow(ax.set_ylabel(g.label(y_key, K), fontsize=label_size,
                                           y=ROW_PER_AXIS_LABEL_YS.get(y_key, ROW_PER_AXIS_LABEL_Y)),
@@ -858,7 +857,6 @@ def plot_rows(nested_data, datasets, x_key=X_KEY):
     combined_legend(fig, drawn, legend_rows(drawn, ROW_LEGEND_ROWS, ROW_LEGEND_ROW_MAX))
     center_supylabels(fig, columns, axes, shared)
     pu.save_figure(fig, 'pareto_comparison_rows')
-    return stand_ins
 
 
 TITLE_EDGE = 0.04   # inches between the top of the figure and the title (constrained layout's own h_pad)
@@ -903,8 +901,8 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
     latency axis, labelled once per column under the bottom row. One legend
     below everything.
     """
-    panel_runs, stand_ins = dataset_panels(nested_data, dataset)
-    y_keys = [y for y in Y_KEYS if pu.metrics_with_data(panel_runs(y), x_key, [y])]
+    runs = method_runs(nested_data, dataset)
+    y_keys = [y for y in Y_KEYS if pu.metrics_with_data(runs, x_key, [y])]
     if len(y_keys) < len(Y_KEYS):
         pu.warn_once("pareto_comparison/%s: no run has %s, panel(s) left out", dataset,
                      ', '.join(y for y in Y_KEYS if y not in y_keys))
@@ -912,7 +910,7 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
         pu.log.warning("pareto_comparison/%s: no run has %s and any of %s, no figure", dataset, x_key, Y_KEYS)
         return None
     n_rows = -(-len(y_keys) // 2)
-    fig = plt.figure(figsize=(GRID_FIG_SIZE[0], GRID_FIG_SIZE[1] * (0.85 if n_rows < 2 else 1)),
+    fig = plt.figure(figsize=(GRID_FIG_SIZE[0], GRID_FIG_SIZE[1]),
                      layout='constrained')
     fig.get_layout_engine().set(wspace=PANEL_GAP, hspace=ROW_GAP)
     axes = fig.subplots(n_rows, 2, sharex=True, squeeze=False)   # sharex: only the bottom row labels its ticks
@@ -921,7 +919,7 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
 
     drawn = set()
     for i, (ax, y_key) in enumerate(zip(axes.flat, y_keys)):
-        drawn |= draw_panel(ax, panel_runs(y_key), dataset, y_key, x_key)
+        drawn |= draw_panel(ax, runs, dataset, y_key, x_key)
         row = i // axes.shape[1]   # the top row's labels sit higher than the bottom row's
         label_y = Y_LABEL_Y[min(row, len(Y_LABEL_Y) - 1)] if n_rows > 1 else 0.3
         text = ax.set_ylabel(g.label(y_key, K), y=label_y, labelpad=Y_LABEL_PAD)
@@ -933,35 +931,28 @@ def plot_dataset(nested_data, dataset, x_key=X_KEY):
     g.add_arrow(fig.supxlabel(text, fontsize=X_LABEL_SIZE), x_key, 'x')   # one label centred under both columns
 
     if TITLE:
-        fig.suptitle(TITLE.format(dataset=g.DATASET_LABELS.get(dataset, dataset)), fontsize=16)
+        fig.suptitle(TITLE.format(dataset=g.DATASET_LABELS.get(dataset, dataset)), fontsize=g.SUP_TITLE_SIZE)
 
     combined_legend(fig, drawn)   # the methods drawn and the global frontier
 
     pu.save_figure(fig, f'pareto_comparison_{dataset}')
-    return stand_ins
 
 
 def make_plots(nested_data, datasets=None):
     """
     one figure per dataset (or, with ROW_MODE, one figure with a row each): `datasets`, else DATASETS,
-    else g.DATASETS (the DATASETS env variable). With RAGAS_STAND_INS on, raises once every figure is
-    drawn if not one stand-in was needed any more.
+    else g.DATASETS (the DATASETS env variable).
     """
     datasets = datasets or DATASETS or g.DATASETS
     if ROW_MODE:
-        stand_ins = plot_rows(nested_data, datasets)
+        plot_rows(nested_data, datasets)
     else:
-        stand_ins = sum(plot_dataset(nested_data, dataset) or 0 for dataset in datasets)
-    if RAGAS_STAND_INS and not stand_ins:
-        raise RuntimeError("plot_pareto_vs_latency.py: every pick has RAGAS now, so no stand-in was used. The "
-                           "figures are drawn; delete RAGAS_STAND_INS, ragas_stand_ins() and its calls in "
-                           "plot_dataset() / make_plots() (or set RAGAS_STAND_INS = False)")
-    if stand_ins:
-        pu.log.warning("plot_pareto_vs_latency.py: %d RAGAS stand-in(s) used (RAGAS_STAND_INS, temporary)",
-                       stand_ins)
+        for dataset in datasets:
+            plot_dataset(nested_data, dataset)
 
 
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results())
+    data = load_results.load_results()
+    make_plots(load_results.with_server_time(data) if SERVER_TIME_IN_WAN else data)

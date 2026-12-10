@@ -161,12 +161,13 @@ EMBED_DB_MB = {
 # always in its comm_kb. Coeus has no offline phase.
 INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '1') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
-# SERVER_TIME_IN_NET (on): wan_time / lan_time also include the server's computation, so they are end-to-end
-# latencies. Every run gets its per-query real answer time (TotalAnswerTime / NumQueries of the REAL run, so a real
+# SERVER_TIME_IN_NET (off by default since 2026-12-07; SERVER_TIME_IN_NET=1 turns it on for every plot): wan_time /
+# lan_time also include the server's computation, so they are end-to-end latencies. main.py turns it on for one plot
+# only (plot_pareto_vs_latency) with load_results.with_server_time(). Every run gets its per-query real answer time (TotalAnswerTime / NumQueries of the REAL run, so a real
 # sweep with another query count than the simulated one still lines up) added to both; a simulated run without a real
 # run that has TotalAnswerTime is dropped. Network-only values stay in wan_time_net / lan_time_net (and the
 # _s1 / _vec split keys stay network-only). load_results.include_server_time. SERVER_TIME_IN_NET=0: network only.
-SERVER_TIME_IN_NET = os.environ.get('SERVER_TIME_IN_NET', '1') != '0'
+SERVER_TIME_IN_NET = os.environ.get('SERVER_TIME_IN_NET', '0') == '1'
 FIGURE_DIR = os.path.join(_HERE, 'figures')
 WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only the PDFs land in FIGURE_DIR,
                         # tables are printed to the terminal but no .md / .csv is written (best_configs.py,
@@ -397,13 +398,14 @@ def add_arrow(text, key, axis):
 # SIZES AND FONTS
 # ==========================================
 
-FIG_SIZE = (2.0, 1.5)   # (width, height) in inches, two of these fit side by side in ICLR's 5.5in
+FIG_SIZE = (1.5, 0.7)   # (width, height) in inches, two of these fit side by side in ICLR's 5.5in
 
-FONT_SIZE = 12          # axis labels and titles
-TICK_SIZE = 10          # tick labels
-LEGEND_SIZE = 14         # legend text
-LINE_WIDTH = 1.2
-MARKER_SIZE = 4.5
+FONT_SIZE = 8          # axis labels and titles
+TICK_SIZE = 7          # tick labels
+LEGEND_SIZE = 8         # legend text
+SUP_TITLE_SIZE = 12         # Larger font size for big titles
+LINE_WIDTH = 1.0
+MARKER_SIZE = 4.0
 
 # Shared legend look. Position (loc / bbox_to_anchor / ncol) is set in each plot file.
 LEGEND_STYLE = dict(frameon=False, fontsize=LEGEND_SIZE, handlelength=1.0,

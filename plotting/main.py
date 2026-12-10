@@ -19,8 +19,10 @@ import plot_bins_ablation_stacked
 import plot_bins_comm_vs_bs
 import plot_bins_vec_db
 import plot_dataset_costs
+import plot_fixed_dbsize_bars
 import plot_fixed_mrr
 import plot_fixed_storage
+import plot_fixed_dbsize
 import plot_fixed_recall
 import plot_bins_client_storage
 import plot_bins_client_storage_split
@@ -28,6 +30,7 @@ import plot_pareto_grid
 import plot_pareto_single
 import plot_pareto_sweep
 import plot_pareto_vs_latency
+import plot_query_terms
 import plot_tree_stages
 import plot_rebuttal_bars
 
@@ -47,24 +50,29 @@ if __name__ == '__main__':
     # This is the one for the main results.
 
     # ============================================== MAIN PAPER ==============================================
-    plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
-    plot_pareto_vs_latency.make_plots(nested_data)
-    # plot_pareto_sweep.make_plots(all_data, score='mrr')
-    # plot_fixed_storage.make_plots(nested_data)
+    # plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
+    # SERVER_TIME_IN_WAN = True   # WAN latency = network + the real server computation, for this plot only (every other
+    # plot_pareto_vs_latency.make_plots(load_results.with_server_time(nested_data) if SERVER_TIME_IN_WAN else nested_data)
+    plot_pareto_sweep.make_plots(all_data, score='mrr')
+    plot_fixed_dbsize_bars.make_plots(all_data)             # WAN vs database size (V1 8.8M, V2 25M / 50M) at 75% of
 
     # ================================================ APPENDIX ==============================================
-    # plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset
+
     # plot_pareto_frontier.plot_pareto_frontier(nested_data)
+    # plot_fixed_storage.make_plots(nested_data)
     # plot_bins_ablation_grid.make_plots(nested_data)  # bins: WAN, LAN, compute, comm vs bs and vs dpb
     # plot_bins_ablation_split.make_plots(nested_data)  # bins: storage, preproc, quality, a dataset each
     # plot_bins_vec_db.make_plots(nested_data)         # bins: the embedding DB, quality and cost
     # plot_bins_ablation_stacked.plot_bins_ablation_stacked(nested_data)
-    # plot_pareto_grid.make_plots(nested_data)
     # plot_dataset_costs.make_plots(nested_data)   # per dataset: MRR/Recall vs WAN, LAN, client storage -> figures/dataset_costs_<dataset>.pdf
     # plot_fixed_mrr.make_plots(all_data)
     # plot_fixed_recall.make_plots(all_data)
     # plot_fixed_fraction.make_plots(all_data)
     # plot_pareto_sweep.make_plots(all_data, score='recall')
+    # plot_query_terms.make_plots(nested_data)
+
+    # plot_pareto_grid.make_plots(nested_data)
+    # plot_pareto_grid.make_comparison_plot(nested_data)  # client storage vs MRR/Recall, a column per dataset
 
     # =================================================== ABLATION =============================================
 

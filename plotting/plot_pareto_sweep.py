@@ -98,7 +98,7 @@ MIN_COUNT = 1                # a method needs at least this many configs in the 
 DENSE_LINE = False            # dotted vertical line at the UP_TO reference
 DENSE_LINE_STYLE = dict(color='#555555', linewidth=0.9, linestyle=':', zorder=1)
 DENSE_LABEL = 'Dense Baseline'        # small text by the line; None for none
-DENSE_LABEL_SIZE = 8
+DENSE_LABEL_SIZE = g.TICK_SIZE
 
 # ======================================================================
 # CONFIG: THE AXES
@@ -112,18 +112,18 @@ X_CATEGORICAL = False
 X_TICK_ROTATION = 0
 X_LABEL_EVERY = 2            # only every n-th target gets a tick label (1 = all); the gridlines stay on every target
                              # (datasets in X_TICKS ignore this)
-# Exact x ticks (and gridlines) per dataset, in place of the targets. The axis starts at the first tick, so it shows
-# (e.g. 0.00), and reaches at least the last. A dataset not listed keeps the target ticks above.
+# Exact x ticks (and gridlines) per dataset, in place of the targets. The axis runs from the first tick to the last
+# (only widened, with a warning, if a point falls outside them). A dataset not listed keeps the target ticks above.
 X_TICKS = {
-    'msmarco': [0.0, 0.10, 0.20, 0.3],
-    'fever':   [0.0, 0.25, 0.5, 0.75],
+    'msmarco': [0.0, 0.06, 0.12, 0.18, 0.24, 0.30],
+    'fever':   [0.0, 0.16, 0.32, 0.48, 0.64, 0.80],
 }
 X_TICK_FMT = '{:.2f}'        # X_TICKS labels (and the target ticks)
 X_TICK_TRIM = True           # drop trailing zeros from those labels: 0.60 -> 0.6, 0.00 -> 0
 X_TICKS_PAD = 0.0            # extra room left of the first tick, in units of STEP (0 = the axis starts on it)
 
 # time ticks: under 100 ms in ms (51ms), from 100 ms up in seconds at 2 dp (123 ms -> 0.12s); fmt='time' = the old ms/s labels
-TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=2)
+TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=1)   # under 100 ms in whole ms (10ms), from 100 ms up in s at 1 dp (0.4s)
 
 AXES = {
     'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=True),
@@ -133,8 +133,16 @@ AXES = {
     'mrr':               dict(fmt='plain', lim=(0, None)),
     'recall':            dict(fmt='plain', lim=(0, None)),
 }
-Y_TICKS = 4
-Y_PAD = 0.25
+Y_TICKS = 5                  # y ticks per panel, bottom one at the lowest value drawn, top one at the highest
+Y_TICK_DP = 1                # the bottom / top tick sit on values with this many decimals (seconds) from 100 ms up,
+                             # whole ms below, so those labels are exact (round_y_tick); the ticks between stay evenly
+                             # spaced and only their labels are rounded (TIME_FMT)
+Y_START = {'msmarco': 0.05}  # per dataset, the bottom y tick (seconds) in place of the lowest point
+Y_END = {'msmarco': 10}      # per dataset, the top y tick (seconds) in place of the highest point
+Y_PAD = 0.25                 # (only without Y_PAD_PT) axis margin past the end ticks, in tick gaps
+Y_PAD_PT = 3.5               # the axis ends exactly on the bottom / top tick, and those ticks sit this many points
+                             # beyond the lowest / highest point (about a winning marker's radius, so it isn't cut).
+                             # None = Y_PAD instead
 SHARE_Y_ROW = False
 Y_FIT = 'all'
 
@@ -150,7 +158,7 @@ DODGE = 0
 
 MARKER = 'o'
 PER_METHOD_MARKERS = False
-MARKER_SIZE = 4
+MARKER_SIZE = g.MARKER_SIZE
 WIN_DP = 2
 WIN_TIE_BREAK = 'wan_time'
 WIN_SIZE = 1.3
@@ -178,23 +186,26 @@ STACK_ORDER = None
 FIGURE_GROUPS = [['msmarco', 'fever']]   # one PDF per group; None = one PDF with every dataset
 PER_DATASET = False
 N_COLS = 2
-PANEL_SIZE = (1.75, 1.5)
+PANEL_SIZE = g.FIG_SIZE      # (width, height) in inches of each panel's PLOT AREA (inside the spines); tick labels,
+                             # axis labels, titles and the legend are added around it, so the PDF is bigger
+PANEL_IS_PLOT_AREA = True    # False: PANEL_SIZE is the whole figure cell instead (labels squeezed into it)
 WSPACE = 0.01
 HSPACE = 0.01
 
 PANEL_TITLE = '{dataset}'
 TITLE_SIZE = g.FONT_SIZE
+TITLE_WEIGHT = 'bold'        # dataset names over the panels
 SUPTITLE_TEMPLATE = 'PPRAG Latency at Fixed {score}'   # {score} = MRR@10 / Recall@10; None for none
 SUPTITLE_ON = None           # None = every figure
-SUPTITLE_SIZE = 15
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE + 2
 SUPTITLE_OFFSET = 0
 
 X_LABEL_SIZE = g.FONT_SIZE
 X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
-X_LABEL_SHARED_SIZE = 14 # font size of that shared label (the per-panel one is X_LABEL_SIZE = 12)
-X_LABEL_SHARED_OFFSET = 6   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
-Y_LABEL_SIZE = g.FONT_SIZE
-TICK_SIZE = 10
+X_LABEL_SHARED_SIZE = g.FONT_SIZE + 2   # font size of that shared label
+X_LABEL_SHARED_OFFSET = 0   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
+Y_LABEL_SIZE = g.FONT_SIZE + 1
+TICK_SIZE = g.TICK_SIZE
 X_LABEL_EVERY_ROW = False
 Y_LABEL_EVERY_COL = False
 Y_LABEL_Y = 0.5
@@ -205,9 +216,9 @@ GRID = True
 
 LEGEND = True
 LEGEND_ON = None             # None = under every figure
-LEGEND_ROWS = None
-LEGEND_MARKER_SIZE = 6
-LEGEND_STYLE = dict(handlelength=1.5, fontsize=12)
+LEGEND_ROWS = [METHODS]       # one legend line with every method; None = g.METHOD_LEGEND_ROWS (Bin/Tree, then baselines)
+LEGEND_MARKER_SIZE = g.MARKER_SIZE
+LEGEND_STYLE = dict(fontsize=g.LEGEND_SIZE)   # on top of g.LEGEND_STYLE and g.METHOD_LEGEND_STYLE
 
 FIG_NAME = 'pareto_sweep_{score}'   # {score} = mrr / recall
 
@@ -396,6 +407,15 @@ class _Targets(dict):
         return auto_targets(self.per_method.get(d, {}), d) or default
 
 
+def round_y_tick(v, how):
+    """fixed_sweep hook: v moved onto a value TIME_FMT shows exactly (Y_TICK_DP decimals from 0.1 s up, whole ms
+    below); how = 'floor', 'ceil' or 'nearest'"""
+    unit = 10 ** -Y_TICK_DP if v >= 0.1 else 0.001
+    f = {'floor': math.floor, 'ceil': math.ceil, 'nearest': round}[how]
+    out = round(f(v / unit - (1e-9 if how == 'ceil' else -1e-9 if how == 'floor' else 0)) * unit, 6)
+    return max(out, unit)   # never 0 on the log axis
+
+
 def x_tick(v):
     s = X_TICK_FMT.format(v)
     if X_TICK_TRIM and '.' in s:
@@ -431,14 +451,15 @@ def decorate_panel(ax, dataset, y_key):
         if DENSE_LABEL:
             ax.text(ref, 0.97, f' {DENSE_LABEL}', transform=ax.get_xaxis_transform(), ha='right', va='top',
                     rotation=90, fontsize=DENSE_LABEL_SIZE, color=DENSE_LINE_STYLE.get('color', 'k'))
-    if ticks:   # start on the first tick (unless a point sits left of it), reach at least the last
+    if ticks:   # exactly first tick to last tick (unless a point sits outside them)
         step = STEP_BY_DATASET.get(dataset, STEP)
         xs = [x for ln in ax.get_lines() for x in ln.get_xdata() if x == x]
-        lo, hi = ax.get_xlim()
-        left = ticks[0] - X_TICKS_PAD * step
-        if xs and min(xs) < left:
-            left = min(xs) - 0.2 * step
-        ax.set_xlim(left, max(hi, ticks[-1] + 0.1 * step))
+        left, right = ticks[0] - X_TICKS_PAD * step, ticks[-1]
+        if xs and (min(xs) < left or max(xs) > right):
+            pu.warn_once('plot_pareto_sweep: %s has points at %.3f-%.3f, outside X_TICKS %s; axis widened',
+                         dataset, min(xs), max(xs), ticks)
+            left, right = min(left, min(xs) - 0.2 * step), max(right, max(xs) + 0.2 * step)
+        ax.set_xlim(left, right)
 
 
 # ======================================================================

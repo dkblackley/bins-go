@@ -67,10 +67,12 @@ BINS_FILTER = {}                 # e.g. {'vec': 1}: only single-DB bins runs
 #   fmt     tick labels: 'time' (seconds -> '12ms', '1.5s'), 'bytes' (with 'base' = stored unit,
 #           -> '340MB', '1.2GB'), 'plain' ('0.25'), a '%.2f' string, or a function(value, pos)
 #   base    stored unit for fmt='bytes': 'KB' (comm_kb) or 'MB' (client_storage_mb, db_size_mb)
-#   ticks   number of ticks, first and last on the ends of the axis; None = matplotlib's own
+#   ticks   number of ticks, first and last on the ends of the axis; or a list of tick values (those
+#           outside the limits are dropped); None = matplotlib's own
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt='time', log=False),
-    'lan_time':          dict(label='LAN Latency', fmt='time', log=False),
+    # Amortised WAN / LAN (g.INCLUDE_PREPROC) run from ~50 ms (bins) to 5-17 s (tree / PACMANN), so log.
+    'wan_time':          dict(label='WAN Latency', fmt='time', log=True, ticks=[0.01, 0.1, 1, 10]),
+    'lan_time':          dict(label='LAN Latency', fmt='time', log=True, ticks=[0.001, 0.01, 0.1, 1, 10]),
     'total_time':        dict(label='Computation', fmt='time', log=True),
     'maintenance_time':  dict(label='Preprocessing', fmt='time', log=True),
     'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
@@ -87,39 +89,39 @@ AXES = {
 
     ('fever', 'mrr'):               dict(lim=(0, 0.85)),
     ('fever', 'recall'):            dict(lim=(0, 0.9)),
-    ('fever', 'wan_time'):          dict(lim=(0, 2)),        # seconds
-    ('fever', 'lan_time'):          dict(lim=(0, 0.5)),      # seconds
+    ('fever', 'wan_time'):          dict(lim=(0.05, 7), ticks=[0.1, 1, 5]),   # seconds, log
+    ('fever', 'lan_time'):          dict(lim=(0.007, 2.5)),   # seconds, log
     ('fever', 'client_storage_mb'): dict(lim=(0, 4 * 1024)),    # MB: 3 GB
 
     # Set lim=None on any line to go back to fitting the data.
     ('msmarco', 'mrr'):               dict(lim=(0, 0.35)),
     ('msmarco', 'recall'):            dict(lim=(0, 0.62)),
-    ('msmarco', 'wan_time'):          dict(lim=(0, 2.0)),        # seconds
-    ('msmarco', 'lan_time'):          dict(lim=(0, 0.6)),      # seconds
+    ('msmarco', 'wan_time'):          dict(lim=(0.05, 7), ticks=[0.1, 1, 5]),   # seconds, log
+    ('msmarco', 'lan_time'):          dict(lim=(0.007, 2.5)),   # seconds, log
     ('msmarco', 'client_storage_mb'): dict(lim=(0, 6 * 1024)),    # MB
 
     ('scifact', 'mrr'):               dict(lim=(0, 0.75)),
     ('scifact', 'recall'):            dict(lim=(0, 0.9)),
-    ('scifact', 'wan_time'):          dict(lim=(0, 0.4)),        # seconds
-    ('scifact', 'lan_time'):          dict(lim=(0, 0.05)),      # seconds
+    ('scifact', 'wan_time'):          dict(lim=(0, 0.45), log=False, ticks=4),   # seconds (only ~8x range: linear)
+    ('scifact', 'lan_time'):          dict(lim=(0, 0.075), log=False, ticks=4),   # seconds
     ('scifact', 'client_storage_mb'): dict(lim=(0, 0.11 * 1024)),    # MB
 
     ('nq', 'mrr'):                    dict(lim=(0, 0.55)),
     ('nq', 'recall'):                 dict(lim=(0, 0.78)),
-    ('nq', 'wan_time'):               dict(lim=(0, 2.0)),        # seconds
-    ('nq', 'lan_time'):               dict(lim=(0, 0.275)),      # seconds
+    ('nq', 'wan_time'):               dict(lim=(0.05, 8), ticks=[0.1, 1, 5]),   # seconds, log
+    ('nq', 'lan_time'):               dict(lim=(0.007, 2.5)),   # seconds, log
     ('nq', 'client_storage_mb'):      dict(lim=(0, 1.0 * 1024)),    # MB
 
     ('msmarco-v2-25m', 'mrr'):               dict(lim=(0, 0.3)),
     ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.45)),
-    ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0, 2.5)),        # seconds
-    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0, 0.85)),      # seconds
+    ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0.07, 14)),   # seconds, log
+    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0.012, 6)),   # seconds, log
     ('msmarco-v2-25m', 'client_storage_mb'): dict(lim=(0, 10 * 1024)),    # MB
 
     ('msmarco-v2-50m', 'mrr'):               dict(lim=(0, 0.21)),
     ('msmarco-v2-50m', 'recall'):            dict(lim=(0, 0.35)),
-    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0, 4)),        # seconds
-    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0, 1.75)),      # seconds
+    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0.07, 20)),   # seconds, log
+    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0.012, 8)),   # seconds, log
     ('msmarco-v2-50m', 'client_storage_mb'): dict(lim=(0, 14 * 1024)),    # MB
 }
 
@@ -358,7 +360,9 @@ def apply_axis(ax, which, spec, limits):
     (ax.set_xlim if which == 'x' else ax.set_ylim)(lo, hi)
     axis.set_minor_locator(ticker.NullLocator())
     n = spec['ticks']
-    if n and n >= 2:
+    if isinstance(n, (list, tuple)):
+        axis.set_major_locator(ticker.FixedLocator([t for t in n if lo <= t <= hi]))
+    elif n and n >= 2:
         if log:
             r = (hi / lo) ** (1 / (n - 1))
             ticks = [lo * r ** i for i in range(n)]

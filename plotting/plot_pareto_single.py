@@ -6,8 +6,7 @@ title, axis labels and legend, for use by itself:
 
 The data and the axes come from plot_pareto_vs_latency.py (imported as pv), so
 this figure always matches the same panel of the comparison figure: the same
-picks (pv.BEST_N, ranked by pv.SELECT_COST, pv.METHOD_FILTERS), the same RAGAS
-stand-ins (pv.RAGAS_STAND_INS), the same methods (pv.SHOW_TIPTOE /
+picks (pv.BEST_N, ranked by pv.SELECT_COST, pv.METHOD_FILTERS), the same methods (pv.SHOW_TIPTOE /
 pv.SHOW_COEUS), the same log WAN-latency axis (pv.X_LOG_AXES / pv.X_AXES /
 pv.LOG_X) and its label (pv.SUP_X_LABELS + pv.X_LOG_SUFFIX), and the same y
 ranges and tick steps (pv.Y_LIMS / pv.Y_TICK_STEPS / pv.Y_GROW, through
@@ -59,7 +58,7 @@ PAIRS = [               # (x key, y key): one figure each, run keys from load_re
 ]
 X_KEY, Y_KEY = PAIRS[0]  # the pair used when one isn't passed
 K = pv.K
-# Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS, pv.SHOW_TIPTOE, pv.SHOW_COEUS, pv.RAGAS_STAND_INS
+# Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS, pv.SHOW_TIPTOE, pv.SHOW_COEUS
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
                                            # metrics at a time doesn't overwrite the last figure
@@ -309,17 +308,6 @@ def step_style(x_key):
     covers everything to its left ('steps-pre').
     """
     return 'steps-post' if better_sign(x_key) < 0 else 'steps-pre'
-
-
-def method_runs(nested_data, dataset, x_key, y_key):
-    """
-    ({method: runs} for this panel, number of RAGAS stand-ins used), exactly as the
-    comparison's panel for the same metric gets them (pv.dataset_panels): the BEST_N
-    picks, with RAGAS_STAND_INS swapped in when either axis is a RAGAS score.
-    """
-    panel_runs, stand_ins = pv.dataset_panels(nested_data, dataset)
-    ragas = y_key if y_key in pv.RAGAS_KEYS else x_key
-    return panel_runs(ragas), stand_ins if ragas in pv.RAGAS_KEYS else 0
 
 
 # ==========================================
@@ -676,10 +664,7 @@ def combined_legend(fig, drawn=None):
 
 def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
     x_key, y_key = x_key or X_KEY, y_key or Y_KEY
-    per_method, stand_ins = method_runs(nested_data, dataset, x_key, y_key)
-    if stand_ins:
-        pu.log.warning("pareto_single: %s %s vs %s uses %d RAGAS stand-in(s) (pv.RAGAS_STAND_INS, temporary)",
-                       dataset, y_key, x_key, stand_ins)
+    per_method = pv.method_runs(nested_data, dataset)   # the same BEST_N picks as the comparison figure
     if not any(pu.is_number(r.get(x_key)) and pu.is_number(r.get(y_key))
                for runs in per_method.values() for r in runs):
         pu.log.warning("pareto_single: no %s run has both %s and %s, no figure", dataset, x_key, y_key)

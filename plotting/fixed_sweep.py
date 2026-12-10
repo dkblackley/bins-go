@@ -209,24 +209,76 @@ def add_legend(fig, cfg, present):
 # FIGURE
 # ======================================================================
 
-def snap_y_ticks(ax, cfg, spec, vals, log):
-    """cfg.Y_TICKS gridlines, the bottom one on the lowest value drawn and the top one on the highest, evenly spaced
-    (in log space on a log axis); the axis runs cfg.Y_PAD tick gaps past them. Off when Y_TICKS is None, when the
-    axis has a fixed `lim`, or when every value is the same."""
+def snap_y_ticks(ax, cfg, spec, vals, log, dataset=None):
+    """cfg.Y_TICKS gridlines, the bottom one on the lowest value drawn (or cfg.Y_START[dataset]) and the top one on the
+    highest, evenly spaced (in log space on a log axis); the axis runs cfg.Y_PAD tick gaps past them. Off when Y_TICKS
+    is None, when the axis has a fixed `lim`, or when every value is the same.
+    Optional, in the cfg:
+      Y_PAD_PT              in place of Y_PAD: the axis ends exactly on the bottom / top tick, and those two ticks move
+                            out from the lowest / highest point by this many points (so its marker isn't cut). With
+                            Y_START / Y_END[dataset] that tick stays put unless a point sits closer to it than that
+      round_y_tick(v, how)  the bottom / top tick moved out ('floor' / 'ceil') onto a value its label shows exactly;
+                            the ticks between stay evenly spaced (their labels are rounded by the formatter)"""
     n, pad = getattr(cfg, 'Y_TICKS', None), getattr(cfg, 'Y_PAD', 0)
     vals = [v for v in vals if pu.is_number(v) and (v > 0 or not log)]
     if not n or n < 2 or spec.get('lim') or not vals or min(vals) == max(vals):
         return
+    fwd, inv = (math.log, math.exp) if log else (lambda v: v, lambda v: v)
     lo, hi = min(vals), max(vals)
-    if log:
-        r = (hi / lo) ** (1 / (n - 1))
-        ticks, limits = [lo * r ** i for i in range(n)], (lo / r ** pad, hi * r ** pad)
-    else:
-        step = (hi - lo) / (n - 1)
-        ticks, limits = [lo + step * i for i in range(n)], (lo - step * pad, hi + step * pad)
+    start = getattr(cfg, 'Y_START', {}).get(dataset)
+    if start is not None and start > lo:
+        pu.warn_once('%s: Y_START %g on %s is above the lowest point %g, ignored', cfg.__name__, start, dataset, lo)
+        start = None
+    end = getattr(cfg, 'Y_END', {}).get(dataset)
+    if end is not None and end < hi:
+        pu.warn_once('%s: Y_END %g on %s is below the highest point %g, ignored', cfg.__name__, end, dataset, hi)
+        end = None
+    pad_pt, rnd = getattr(cfg, 'Y_PAD_PT', None), getattr(cfg, 'round_y_tick', None)
+    if pad_pt is None:
+        if start is not None:
+            lo = start
+        step = (fwd(hi) - fwd(lo)) / (n - 1)
+        limits = inv(fwd(lo) - step * pad), inv(fwd(hi) + step * pad)
+    else:   # the end ticks pad_pt points past the end points; points -> axis units with the panel height
+        height_pt = cfg.PANEL_SIZE[1] * 72   # (PANEL_SIZE: exact when it is the plot area)
+        b, t = fwd(start if start is not None else lo), fwd(end if end is not None else hi)
+        for _ in range(20):   # the span sets how much a point is, so settle it
+            per_pt = (t - b) / height_pt
+            nb = fwd(lo) - pad_pt * per_pt
+            if start is not None:
+                nb = min(fwd(start), nb)
+            nt = fwd(hi) + pad_pt * per_pt
+            if end is not None:
+                nt = max(fwd(end), nt)
+            if rnd:
+                nb, nt = fwd(rnd(inv(nb), 'floor')), fwd(rnd(inv(nt), 'ceil'))
+            if abs(nb - b) < 1e-12 and abs(nt - t) < 1e-12:
+                break
+            b, t = nb, nt
+        lo, hi = inv(b), inv(t)
+        limits = lo, hi
+    step = (fwd(hi) - fwd(lo)) / (n - 1)
+    ticks = [lo] + [inv(fwd(lo) + step * i) for i in range(1, n - 1)] + [hi]
     ax.set_ylim(*limits)
     ax.yaxis.set_major_locator(ticker.FixedLocator(ticks))
     ax.yaxis.set_minor_locator(ticker.NullLocator())
+
+
+def fit_plot_area(fig, axes, size, tries=8, tol=1e-3):
+    """Grow / shrink fig until every axes in `axes` has a plot area (the box inside the spines, without tick labels,
+    axis labels or titles) of `size` inches. The constrained layout keeps the labels' margins at their size in
+    inches, so the figure changes by the difference per panel; a few rounds settle the gaps that scale with it."""
+    n_cols = len({round(ax.get_position().x0, 6) for ax in axes})
+    n_rows = len({round(ax.get_position().y0, 6) for ax in axes})
+    for _ in range(tries):
+        fig.draw_without_rendering()
+        w, h = fig.get_size_inches()
+        aw = min(ax.get_position().width for ax in axes) * w
+        ah = min(ax.get_position().height for ax in axes) * h
+        if abs(aw - size[0]) < tol and abs(ah - size[1]) < tol:
+            return
+        fig.set_size_inches(max(w + (size[0] - aw) * n_cols, 0.1), max(h + (size[1] - ah) * n_rows, 0.1))
+    pu.log.warning('fit_plot_area: plot area %.3f x %.3f in, wanted %.3f x %.3f', aw, ah, *size)
 
 
 def figure(nested_data, cfg, datasets, rows, name):
@@ -279,7 +331,8 @@ def figure(nested_data, cfg, datasets, rows, name):
                 ax.tick_params(axis='x', labelrotation=cfg.X_TICK_ROTATION)
             if kk == 0 and cfg.PANEL_TITLE:
                 label = getattr(cfg, 'PANEL_LABELS', {}).get(d) or g.DATASET_LABELS.get(d, d)
-                ax.set_title(cfg.PANEL_TITLE.format(dataset=label), fontsize=cfg.TITLE_SIZE)
+                ax.set_title(cfg.PANEL_TITLE.format(dataset=label), fontsize=cfg.TITLE_SIZE,
+                             fontweight=getattr(cfg, 'TITLE_WEIGHT', 'normal'))
 
     bottom = {j: max(i for i, c in cell if c == j) for _, j in cell}
     for (i, j), (d, y_key) in cell.items():
@@ -287,7 +340,7 @@ def figure(nested_data, cfg, datasets, rows, name):
         spec = axis_spec(cfg, y_key, d)
         vals = [v for c in range(n_cols) for v in ys.get((i, c), [])] if cfg.SHARE_Y_ROW else ys[i, j]
         y_log = pdc.apply_axis(ax, 'y', spec, pdc.fit_limits(spec, vals))
-        snap_y_ticks(ax, cfg, spec, vals, y_log)
+        snap_y_ticks(ax, cfg, spec, vals, y_log, d)
         if hasattr(cfg, 'decorate_panel'):   # optional per-panel extras (plot_pareto_sweep: the dense line)
             cfg.decorate_panel(ax, d, y_key)
         shared_x = getattr(cfg, 'X_LABEL_SHARED', False)   # one x label centred under the whole figure instead
@@ -316,6 +369,9 @@ def figure(nested_data, cfg, datasets, rows, name):
             fig.align_ylabels(axes[:, j])
         for i in range(n_lines * n_keys):
             fig.align_xlabels(axes[i, :])
+    if getattr(cfg, 'PANEL_IS_PLOT_AREA', False):   # PANEL_SIZE = each panel's plot area, labels outside it
+        fit_plot_area(fig, [ax for row in axes for ax in row if ax.get_visible()], cfg.PANEL_SIZE)
+
     def on_this_figure(only):   # None = every figure, else only figures holding one of these datasets
         return only is None or any(d in only for d, _, _ in blocks)
 

@@ -30,14 +30,16 @@ says "Simulated": "false"; run['timing_source'] = 'real'. Nothing else comes fro
 keep NaN and are counted in MISSING_REAL_TIMINGS; require_real_timings(runs) raises MissingRealTimings for a table
 that must have them. Tiptoe / Coeus are never touched (quality and communication only).
 
-SERVER TIME IN WAN / LAN (default)
-----------------------------------
-With g.SERVER_TIME_IN_NET (default on; SERVER_TIME_IN_NET=0, or pass server_time=False) wan_time and lan_time are
+SERVER TIME IN WAN / LAN (off by default)
+-----------------------------------------
+With g.SERVER_TIME_IN_NET (default off; SERVER_TIME_IN_NET=1, or pass server_time=True) wan_time and lan_time are
 end-to-end: the per-query real server answer time (real TotalAnswerTime / the real run's NumQueries, so the real and
 simulated query counts needn't match) is added to both, after the offline phase. Bins / pacmann / tree get it from
 REAL TIMINGS; a simulated Tiptoe / Coeus run from its real run (same folder) in REAL_RESULTS_DIRS / EXTRA_RESULTS_DIRS.
 A run with no such real run is dropped (NO_SERVER_TIME lists them). The network-only values stay in wan_time_net /
 lan_time_net, the added time in server_time; the _s1 / _vec split keys stay network-only.
+with_server_time(nested_data) does the same on a copy, so one plot can have it while the rest stay network-only
+(what main.py does for plot_pareto_vs_latency).
 
 REAL RUNS PER DATASET (off by default)
 --------------------------------------
@@ -777,7 +779,7 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     run is simply missing (it never falls back to a real run).
     only_grid (default g.ONLY_CURRENT_GRID) loads only the bins / pacmann / tree folders listed in
     g.CURRENT_GRID_FILE, see CURRENT GRID FILTER in the module docstring.
-    server_time (default g.SERVER_TIME_IN_NET) adds the real per-query answer time to wan_time / lan_time and drops
+    server_time (default g.SERVER_TIME_IN_NET, off) adds the real per-query answer time to wan_time / lan_time and drops
     runs without one, see include_server_time().
     """
     if results_dirs is None:
@@ -1087,6 +1089,18 @@ def include_server_time(nested_data, real_dirs=None):
     keys = sorted(set(kept) | set(NO_SERVER_TIME))
     log.info("SERVER_TIME_IN_NET: real answer time added to WAN / LAN (kept / dropped, no real run): %s",
              ', '.join(f"{k} {kept[k]}/{len(NO_SERVER_TIME.get(k, []))}" for k in keys) or 'no run')
+
+
+def with_server_time(nested_data, real_dirs=None):
+    """A copy of nested_data (each run dict copied too, so the original stays network-only) with include_server_time()
+    applied: wan_time / lan_time end-to-end, runs with no real answer time dropped. For turning SERVER_TIME_IN_NET on
+    for one plot only, e.g. main.py's plot_pareto_vs_latency. Data loaded with it on already is returned unchanged."""
+    if any('server_time' in r for per_dataset in nested_data.values() for runs in per_dataset.values() for r in runs):
+        return nested_data
+    copy = {method: {dataset: [dict(r) for r in runs] for dataset, runs in per_dataset.items()}
+            for method, per_dataset in nested_data.items()}
+    include_server_time(copy, real_dirs)
+    return copy
 
 
 PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes); Coeus has no offline
