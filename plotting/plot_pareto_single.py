@@ -147,20 +147,20 @@ GLOBAL_FRONTIER = True  # the frontier over ALL methods pooled together, i.e. th
                         # comparison across methods
 GLOBAL_COLOR = '#000000'
 GLOBAL_LINESTYLE = '-'
-GLOBAL_WIDTH = g.LINE_WIDTH
+GLOBAL_WIDTH = g.LINE_WIDTH+1
 GLOBAL_LABEL = 'Pareto Frontier'
 
 METHOD_LINES = False    # also join each method's own frontier, one line per method. False leaves
                         # the global line as the only line, with every config a scatter point
 STEP = False            # True draws a line as a staircase (what is actually attainable between
                         # two configs) instead of joining the points straight
-LINE_WIDTH = g.LINE_WIDTH
+LINE_WIDTH = g.LINE_WIDTH+2
 
 MARKER = 'o'            # every point's shape: the panel is one dataset and one metric pair, so
                         # colour alone carries the method. Set it per method with g.METHOD_MARKERS
                         # if you would rather the shapes told them apart too (see marker_for)
 PER_METHOD_MARKERS = False   # True takes each method's shape from g.METHOD_MARKERS instead
-MARKER_SIZE = g.MARKER_SIZE         # in points: big enough to read the shape, not just the colour
+MARKER_SIZE = g.MARKER_SIZE+1         # in points: big enough to read the shape, not just the colour
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
 FRONTIER_EDGE = pv.FRONTIER_EDGE   # black outline around the points on the global frontier, in points
@@ -195,7 +195,7 @@ SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the 
 # THE FIGURE
 # ==========================================
 
-FIG_SIZE = g.FIG_SIZE   # (width, height) in inches of the PLOT itself, the box inside the axes
+FIG_SIZE = [g.FIG_SIZE[0]*1.5, g.FIG_SIZE[1]]   # (width, height) in inches of the PLOT itself, the box inside the axes
                         # lines, the same as one panel of the comparison. The title, axis labels, tick
                         # labels and legend go around it, and the saved PDF (savefig.bbox 'tight') grows
                         # to hold them, so the plot keeps this size whatever the labels are
@@ -206,8 +206,8 @@ TITLE_SIZE = g.SUP_TITLE_SIZE
 TITLE_PAD = None        # gap between the title and the top of the plot, in points; None takes
                         # g.setup_style's axes.titlepad
 
-X_LABEL_SIZE = g.FONT_SIZE       # metric name under the panel
-Y_LABEL_SIZE = g.FONT_SIZE       # metric name to the left of it
+X_LABEL_SIZE = g.FONT_SIZE + 4       # metric name under the panel
+Y_LABEL_SIZE = g.FONT_SIZE + 4       # metric name to the left of it
 LABEL_PAD = None        # gap between an axis name and its tick labels, in points; None takes
                         # g.setup_style's axes.labelpad
 TICK_SIZE = g.TICK_SIZE          # tick labels (the numbers)
@@ -226,7 +226,7 @@ LEGEND_MARKER_SIZE = pv.LEGEND_MARKER_SIZE   # markers in the legend
 LEGEND_STYLE = pv.LEGEND_STYLE   # on top of g.LEGEND_STYLE / g.METHOD_LEGEND_STYLE, as the comparison
                                  # (its fontsize, g.LEGEND_SIZE, replaces METHOD_LEGEND_STYLE's 15)
 TICK_DP = pv.Y_TICK_DP   # decimal places on an axis left at AUTO, as the comparison
-N_TICKS = 5             # roughly how many ticks an auto-placed (step None) axis gets
+N_TICKS = 6             # roughly how many ticks an auto-placed (step None) axis gets
 LOG_TICK_SUBS = (1.0, 2.0, 5.0)   # label these points in each decade: ..., 2, 5, 10, 20, ...
 PAD = 0.05              # margin around an auto-fitted axis, as a fraction of its range
                         # (of the log range on a log axis)
