@@ -401,7 +401,7 @@ def add_arrow(text, key, axis):
 FIG_SIZE = (1.5, 0.7)   # (width, height) in inches, two of these fit side by side in ICLR's 5.5in
 
 FONT_SIZE = 8          # axis labels and titles
-TICK_SIZE = 7          # tick labels
+TICK_SIZE = 8          # tick labels
 LEGEND_SIZE = 8         # legend text
 SUP_TITLE_SIZE = 12         # Larger font size for big titles
 LINE_WIDTH = 1.0

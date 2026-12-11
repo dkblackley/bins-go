@@ -129,8 +129,8 @@ POINTS_AGAINST = 'global'   # which frontier 'frontier'/'fade' judge a run again
                         #             drawn, so a run is solid exactly when it sits on that line
                         #   'method'  that method's own frontier, which also keeps runs the line
                         #             skips because another method dominates them
-DOMINATED_ALPHA = 0.45  # 'fade' only
-DOMINATED_SIZE = 0.75    # 'fade' only: marker size of those points, as a fraction of MARKER_SIZE
+DOMINATED_ALPHA = pv.DOMINATED_ALPHA  # 'fade' only
+DOMINATED_SIZE = pv.DOMINATED_SIZE    # 'fade' only: marker size of those points, as a fraction of MARKER_SIZE
 DOMINATED_OPAQUE = True # 'fade' only: True paints the faded points and their bars in the method's
                         # colour already mixed with white at DOMINATED_ALPHA, drawn opaque, so a bar is
                         # exactly the colour of its marker (with real alpha the bar shows through the
@@ -147,7 +147,7 @@ GLOBAL_FRONTIER = True  # the frontier over ALL methods pooled together, i.e. th
                         # comparison across methods
 GLOBAL_COLOR = '#000000'
 GLOBAL_LINESTYLE = '-'
-GLOBAL_WIDTH = g.LINE_WIDTH + 1.5
+GLOBAL_WIDTH = g.LINE_WIDTH
 GLOBAL_LABEL = 'Pareto Frontier'
 
 METHOD_LINES = False    # also join each method's own frontier, one line per method. False leaves
@@ -160,10 +160,10 @@ MARKER = 'o'            # every point's shape: the panel is one dataset and one 
                         # colour alone carries the method. Set it per method with g.METHOD_MARKERS
                         # if you would rather the shapes told them apart too (see marker_for)
 PER_METHOD_MARKERS = False   # True takes each method's shape from g.METHOD_MARKERS instead
-MARKER_SIZE = 8         # in points: big enough to read the shape, not just the colour
+MARKER_SIZE = g.MARKER_SIZE         # in points: big enough to read the shape, not just the colour
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
-FRONTIER_EDGE = 0.8     # black outline around the points on the global frontier, in points
+FRONTIER_EDGE = pv.FRONTIER_EDGE   # black outline around the points on the global frontier, in points
                         # (0 = none), as in plot_pareto_vs_latency.py. Their error bars get the same
                         # outline, joined to the marker's into one shape (see draw_outlined)
 FRONTIER_EDGE_COLOR = '#000000'
@@ -177,9 +177,9 @@ CI_POINTS = 'all'       # which markers get a bar: 'solid' (the frontier ones wh
                         # or 'all' (the faded ones too, in their marker's faded colour, no outline)
 DOMINATED_CI_SCALE = 1.0   # bar width and cap size of the faded points' bars, as a fraction of
                         # CI_WIDTH / CI_CAPSIZE (raise it for wider bars)
-CI_WIDTH = 1.2          # bar line width, in points
-CI_CAPSIZE = 3          # cap width, in points (0 = no caps)
-CI_ALPHA = 0.9          # bars of points off the global frontier; the outlined ones are opaque,
+CI_WIDTH = pv.CI_WIDTH  # bar line width, in points
+CI_CAPSIZE = pv.CI_CAPSIZE   # cap width, in points (0 = no caps)
+CI_ALPHA = pv.CI_ALPHA  # bars of points off the global frontier; the outlined ones are opaque,
                         # since the outline underneath would show through and darken them
 CI_OUTLINE = FRONTIER_EDGE   # black edge either side of the bars of points OFF the global frontier
 CI_OUTLINE_COLOR = FRONTIER_EDGE_COLOR   # (0 = none); on-frontier bars always take FRONTIER_EDGE
@@ -195,19 +195,24 @@ SAME_POINT_TOL = 1e-6   # two frontier points closer than this (relative to the 
 # THE FIGURE
 # ==========================================
 
-FIG_SIZE = (1.6 * g.FIG_SIZE[0], 1.3 * g.FIG_SIZE[1])   # (width, height) in inches, the size one
-                                                      # panel of the grid ends up at
+FIG_SIZE = g.FIG_SIZE   # (width, height) in inches of the PLOT itself, the box inside the axes
+                        # lines, the same as one panel of the comparison. The title, axis labels, tick
+                        # labels and legend go around it, and the saved PDF (savefig.bbox 'tight') grows
+                        # to hold them, so the plot keeps this size whatever the labels are
 
 TITLE = '{dataset} Pareto Frontier'   # '{dataset}' becomes g.DATASET_LABELS[DATASET]. None for no title, e.g.
                         # when the LaTeX caption already says which dataset it is
-TITLE_SIZE = 20
-TITLE_PAD = 12          # gap between the title and the top of the plot, in points (matplotlib's
-                        # default is 6, which lets the top tick label touch the title)
+TITLE_SIZE = g.SUP_TITLE_SIZE
+TITLE_PAD = None        # gap between the title and the top of the plot, in points; None takes
+                        # g.setup_style's axes.titlepad
 
-X_LABEL_SIZE = 18       # metric name under the panel
-Y_LABEL_SIZE = 18       # metric name to the left of it
-LABEL_PAD = 2           # gap between an axis name and its tick labels, in points
-TICK_SIZE = 16          # tick labels (the numbers)
+X_LABEL_SIZE = g.FONT_SIZE       # metric name under the panel
+Y_LABEL_SIZE = g.FONT_SIZE       # metric name to the left of it
+LABEL_PAD = None        # gap between an axis name and its tick labels, in points; None takes
+                        # g.setup_style's axes.labelpad
+TICK_SIZE = g.TICK_SIZE          # tick labels (the numbers)
+Y_LABEL_Y = 0.34        # height of the y axis name up the plot (0 = bottom, 1 = top), under the middle
+                        # so the arrow above it stays inside the plot
 
 SHOW_ARROWS = True      # add the better-direction arrow to each axis label, as in the grids
 
@@ -217,12 +222,11 @@ LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'coeus', 'tiptoe', 'global']]
 # g.METHOD_LEGEND_ROWS. An entry is a method (labelled from g.METHOD_LEGEND_LABELS) or
 # 'global' (the GLOBAL_FRONTIER line). An entry nothing was drawn for is skipped and an
 # empty line disappears, so 'global' costs nothing when GLOBAL_FRONTIER is off
-LEGEND_MARKER_SIZE = 6          # markers in the legend, where they need less room
-LEGEND_STYLE = dict(handlelength=0.6)   # on top of g.LEGEND_STYLE / g.METHOD_LEGEND_STYLE:
-                                        # room for a marker plus a dash of line
-
+LEGEND_MARKER_SIZE = pv.LEGEND_MARKER_SIZE   # markers in the legend
+LEGEND_STYLE = pv.LEGEND_STYLE   # on top of g.LEGEND_STYLE / g.METHOD_LEGEND_STYLE, as the comparison
+                                 # (its fontsize, g.LEGEND_SIZE, replaces METHOD_LEGEND_STYLE's 15)
 TICK_DP = pv.Y_TICK_DP   # decimal places on an axis left at AUTO, as the comparison
-N_TICKS = 4             # roughly how many ticks an auto-placed (step None) axis gets
+N_TICKS = 5             # roughly how many ticks an auto-placed (step None) axis gets
 LOG_TICK_SUBS = (1.0, 2.0, 5.0)   # label these points in each decade: ..., 2, 5, 10, 20, ...
 PAD = 0.05              # margin around an auto-fitted axis, as a fraction of its range
                         # (of the log range on a log axis)
@@ -607,7 +611,7 @@ def draw_panel(ax, per_method, dataset=DATASET, x_key=None, y_key=None):
     ax.grid(True, which='major')
 
     x_text = ax.set_xlabel(xlabel, fontsize=X_LABEL_SIZE, labelpad=LABEL_PAD)
-    y_text = ax.set_ylabel(ylabel, fontsize=Y_LABEL_SIZE, labelpad=LABEL_PAD, y=0.34)
+    y_text = ax.set_ylabel(ylabel, fontsize=Y_LABEL_SIZE, labelpad=LABEL_PAD, y=Y_LABEL_Y)
     if SHOW_ARROWS:
         g.add_arrow(x_text, x_key, 'x')
         g.add_arrow(y_text, y_key, 'y')
@@ -643,7 +647,6 @@ def combined_legend(fig, drawn=None):
     legend can't centre a lone entry.
     """
     style = {**g.LEGEND_STYLE, **g.METHOD_LEGEND_STYLE, **LEGEND_STYLE}
-    style['fontsize'] = 13
     gap = g.METHOD_LEGEND_LINE_GAP / 72 / fig.get_figheight()   # points -> figure fraction
 
     fig.draw_without_rendering()   # lay out the figure so each line knows where to go
@@ -669,7 +672,10 @@ def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
                for runs in per_method.values() for r in runs):
         pu.log.warning("pareto_single: no %s run has both %s and %s, no figure", dataset, x_key, y_key)
         return None
-    fig, ax = plt.subplots(figsize=FIG_SIZE, layout='constrained')
+    # the axes fill the whole figure, so the plot box is exactly FIG_SIZE; everything around it
+    # (labels, ticks, title, legend) sits outside the figure and the tight save takes it in
+    fig = plt.figure(figsize=FIG_SIZE)
+    ax = fig.add_axes((0, 0, 1, 1))
 
     drawn = draw_panel(ax, per_method, dataset, x_key, y_key)
     if TITLE:

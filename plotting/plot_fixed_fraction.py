@@ -35,6 +35,7 @@ from matplotlib.patches import Patch
 from matplotlib.text import Text
 from matplotlib.transforms import Bbox
 
+import fixed_sweep
 import frozen_values as fv
 import globals as g
 import load_results
@@ -69,13 +70,16 @@ STAT_HEAD = {'mrr': 'MRR@10', 'recall': 'Recall@10', 'wan_time': 'WAN (s)', 'lan
 # ---- plot: layout. One figure (PDF) per group, its datasets side by side on one line, sharing a suptitle,
 # x label and legend -> figures/fixed_fraction_<score>_<metric>_<d1>_<d2>....pdf; None = one PDF per dataset
 FIGURE_GROUPS = [['msmarco', 'scifact', 'fever', 'nq'], ['msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']]
-PANEL_SIZE = (2.0, 1.5)      # (width, height) of one dataset's panel, inches
+PANEL_SIZE = (g.FIG_SIZE[0], g.FIG_SIZE[1])   # (width, height) in inches of each panel's PLOT AREA
+                             # (inside the spines); tick labels, axis labels, titles and the legend go around it
+                             # and the saved PDF grows to fit them (as plot_fixed_dbsize_bars.py)
+PANEL_IS_PLOT_AREA = True    # False: PANEL_SIZE x the number of panels is the whole figure (labels squeezed in)
 WSPACE = 0.02                 # space between panels (constrained layout, figure fraction)
 Y_LABEL_EVERY_COL = False     # False: the y label only on the left panel of each figure
 X_LABEL_SHARED = True         # True: one x label centred under each figure; False: one under every panel
 SUPTITLE = '{metric} at Fixed Fractions of {ref} {score}'   # {metric}, {score}, {ref}; None for none
 SUPTITLE_ON = ['msmarco']     # only on the figure(s) holding one of these datasets (the top one); None = every figure
-SUPTITLE_SIZE = 16
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE
 
 # ---- plot: bars, gaps
 Y_LOG = {'wan_time': False, 'lan_time': True, 'comm_kb': True, 'client_storage_mb': False}   # missing key = linear
@@ -99,7 +103,7 @@ SHOW_VALUES = False           # the value over each bar
 VALUE_SIZE = 6
 
 # ---- plot: axes
-Y_TICKS = 4                   # exactly this many y ticks: the bottom one on the x axis, the top one on the top edge
+Y_TICKS = 5                   # exactly this many y ticks: the bottom one on the x axis, the top one on the top edge
 Y_TOP = 'tight'               # linear axes: 'tight' = the top just over the tallest bar (Y_TOP_GAP), with tick values
                               # rounded to Y_STEP_SIG significant figures; 'nice' = round steps (NICE_STEPS)
 Y_TOP_GAP = 0.02              # 'tight': at least this fraction of the tallest bar between it and the top gridline
@@ -116,9 +120,11 @@ X_TICK = '{pct}%'             # {pct}, {t} = the target score, e.g. '{pct}%\n({t
 X_LABEL = '% of {ref} {score}'   # {score}, {ref}, {value} = the reference score; None for none
 REF_NAME = {'Dense': 'Exact Dense', 'BM25': 'BM25', 'HybridRRF': 'Fused Hybrid'}
 TITLE = '{dataset}'           # None for none
-TITLE_SIZE = 12
-LABEL_SIZE = 12
-TICK_SIZE = 10
+TITLE_SIZE = g.FONT_SIZE + 2
+LABEL_SIZE = g.FONT_SIZE
+X_LABEL_SIZE = g.FONT_SIZE + 2   # the x label (shared or per panel)
+TICK_SIZE = g.TICK_SIZE
+SHOW_ARROWS = True
 GRID_STYLE = dict(color='#D9D9D9', linewidth=0.5, linestyle=(0, (3, 2)))   # y gridlines only; None = no grid
 SPINE_COLOR = '#444444'
 SPINE_WIDTH = 0.6
@@ -128,8 +134,8 @@ LEGEND = True
 LEGEND_ON = ['msmarco-v2']    # only under the figure(s) holding one of these datasets (the bottom one); None = every
                               # figure. Its entries are the methods drawn in ANY figure, so one legend covers both
 LEGEND_ROWS = None            # None = g.METHOD_LEGEND_ROWS
-LEGEND_STYLE = dict(fontsize=12, handlelength=1.0, handleheight=0.8, handletextpad=0.4, columnspacing=0.8)
-LEGEND_LINE_GAP = 1           # points between legend lines / under the axes
+LEGEND_STYLE = g.LEGEND_STYLE   # on top of g.METHOD_LEGEND_STYLE
+LEGEND_LINE_GAP = g.METHOD_LEGEND_LINE_GAP   # points between legend lines / under the axes
 SAVE_PAD = 0.03               # inches of white space round everything drawn (the saved PDF grows to fit any label
                               # or legend that sticks out of FIG_SIZE, instead of cutting it off)
 FIG_NAME = 'fixed_fraction_{score}_{metric}_{datasets}'   # {datasets} = the group's names joined by _
@@ -387,11 +393,12 @@ def draw_panel(fig, ax, d, res, score, metric, y_label=True, x_label=True):
         ax.spines[side].set_color(SPINE_COLOR)
         ax.spines[side].set_linewidth(SPINE_WIDTH)
     if X_LABEL and x_label:
-        ax.set_xlabel(x_label_text(score, res['ref']), fontsize=LABEL_SIZE)
+        ax.set_xlabel(x_label_text(score, res['ref']), fontsize=X_LABEL_SIZE)
     if y_label:
         text = ax.set_ylabel(Y_LABEL.get(metric, g.label(metric)) + (Y_LABEL_LOG_SUFFIX if log else ''),
                              fontsize=LABEL_SIZE)
-        g.add_arrow(text, metric, 'y')
+        if SHOW_ARROWS:
+            g.add_arrow(text, metric, 'y')
     if TITLE:
         ax.set_title(TITLE.format(dataset=g.DATASET_LABELS.get(d, d)), fontsize=TITLE_SIZE)
     return present
@@ -405,16 +412,22 @@ def figure(group, results, score, metric, legend_methods):
     """one PDF: the group's datasets side by side, one suptitle / x label / legend"""
     group = [d for d in group if d in results]
     n = len(group)
-    fig, axes = plt.subplots(1, n, figsize=(PANEL_SIZE[0] * n, PANEL_SIZE[1]), squeeze=False, layout='constrained')
+    # with PANEL_IS_PLOT_AREA start roomy (fit_plot_area shrinks it): a figure too small for the titles and labels
+    # makes the constrained layout give up, and the plot area can't be measured
+    extra = (1.0, 2.0) if PANEL_IS_PLOT_AREA else (0, 0)
+    fig, axes = plt.subplots(1, n, figsize=((PANEL_SIZE[0] + extra[0]) * n, PANEL_SIZE[1] + extra[1]), squeeze=False,
+                             layout='constrained')
     fig.get_layout_engine().set(wspace=WSPACE)
     for i, (ax, d) in enumerate(zip(axes[0], group)):
         draw_panel(fig, ax, d, results[d], score, metric, y_label=Y_LABEL_EVERY_COL or i == 0,
                    x_label=not X_LABEL_SHARED)
     if X_LABEL and X_LABEL_SHARED:
-        fig.supxlabel(x_label_text(score), fontsize=LABEL_SIZE)
+        fig.supxlabel(x_label_text(score), fontsize=X_LABEL_SIZE)
     if SUPTITLE and (SUPTITLE_ON is None or set(SUPTITLE_ON) & set(group)):
         fig.suptitle(SUPTITLE.format(metric=Y_LABEL.get(metric, g.label(metric)), score=SCORE_LABEL[score],
                                      ref=REF_NAME.get(REFERENCE, REFERENCE)), fontsize=SUPTITLE_SIZE)
+    if PANEL_IS_PLOT_AREA:   # before the legend: it is placed under whatever the layout ends up as
+        fixed_sweep.fit_plot_area(fig, list(axes[0]), PANEL_SIZE)
     if LEGEND and (LEGEND_ON is None or set(LEGEND_ON) & set(group)):
         add_legend(fig, legend_methods)
     return save(fig, FIG_NAME.format(score=score, metric=metric, datasets='_'.join(group)))

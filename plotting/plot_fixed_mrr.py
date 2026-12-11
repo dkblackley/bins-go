@@ -19,6 +19,8 @@ or from main.py:
     plot_fixed_mrr.make_plots(nested_data, rows=['wan_time', 'client_storage_mb'], name='fixed_mrr_wan_storage')
 """
 
+import math
+
 import frozen_values as fv
 import globals as g
 import load_results
@@ -76,10 +78,13 @@ def x_tick(v):
     return f'{v:.2f}'
 
 
+# time ticks: under 100 ms in whole ms (10ms), from 100 ms up in s at 1 dp (0.4s); fmt='time' = the old ms/s labels
+TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=1)
+
 # Same keys as plot_dataset_costs.AXES: label, lim, log, fmt, base, ticks; (dataset, key) wins for that dataset.
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt='time', log=False),
-    'lan_time':          dict(label='LAN Latency', fmt='time', log=True),
+    'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=False),
+    'lan_time':          dict(label='LAN Latency', fmt=TIME_FMT, log=True),
     'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
     'client_storage_mb': dict(label='Client Storage', fmt='bytes', base='MB', log=True),
     'mrr':               dict(fmt='plain', lim=(0, None)),
@@ -88,7 +93,14 @@ AXES = {
 }
 Y_TICKS = 4          # y gridlines per panel: the bottom one on the lowest point, the top one on the highest, evenly
                      # spaced between (log-even on a log axis); None = the old automatic limits and ticks
-Y_PAD = 0.25         # y margin below the lowest / above the highest point, in units of the gap between y gridlines
+Y_TICK_DP = 1        # the bottom / top tick sit on values with this many decimals (seconds) from 100 ms up, whole ms
+                     # below, so those labels are exact (round_y_tick); the ticks between stay evenly spaced and
+                     # only their labels are rounded (TIME_FMT). Meant for time rows: set ROUND_Y_TICKS = False
+                     # when ROWS holds a non-time key
+ROUND_Y_TICKS = True
+Y_PAD = 0.25         # (only without Y_PAD_PT) y margin past the end ticks, in units of the gap between y gridlines
+Y_PAD_PT = 3.5       # the axis ends exactly on the bottom / top tick, and those ticks sit this many points beyond the
+                     # lowest / highest point (about a winning marker's radius, so it isn't cut). None = Y_PAD instead
 SHARE_Y_ROW = False  # same y limits across a row (the panels of a row are different datasets)
 Y_FIT = 'all'        # 'all': y limits fit the faded candidates too; 'picks': only the picks
 
@@ -105,7 +117,7 @@ DODGE = 0            # 0: every point exactly at its target; e.g. 0.15 spreads t
 
 MARKER = 'o'
 PER_METHOD_MARKERS = False
-MARKER_SIZE = 5
+MARKER_SIZE = g.MARKER_SIZE
 # the winner at each target: best y (lowest WAN / highest MRR@10) at WIN_DP decimals, a tie there goes to the
 # better WIN_TIE_BREAK (lower WAN). It gets a black outline, a bigger marker and is drawn on top; the rest are plain.
 WIN_DP = 2
@@ -137,23 +149,29 @@ STACK_ORDER = None   # within a layer, first = on top; None = g.METHOD_ORDER
 FIGURE_GROUPS = [['msmarco', 'scifact'], ['fever', 'nq'], ['msmarco-v2-25m', 'msmarco-v2-50m']]
 PER_DATASET = False  # True: one figure per dataset instead (wins over FIGURE_GROUPS)
 N_COLS = 2           # datasets per line of panels (None = all on one line)
-PANEL_SIZE = (1.75, 1.35)
+PANEL_SIZE = g.FIG_SIZE      # (width, height) in inches of each panel's PLOT AREA (inside the spines); tick labels,
+                             # axis labels, titles and the legend are added around it, so the PDF is bigger
+PANEL_IS_PLOT_AREA = True    # False: PANEL_SIZE is the whole figure cell instead (labels squeezed into it)
 WSPACE = 0.01
 HSPACE = 0.01
 
 PANEL_TITLE = '{dataset}'   # over each dataset's top panel; None for none
 TITLE_SIZE = g.FONT_SIZE
+TITLE_WEIGHT = 'bold'        # dataset names over the panels
 SUPTITLE = 'PPRAG Latency at Fixed MRR@10'   # '{dataset}' works with PER_DATASET; None for none
 SUPTITLE_ON = ['msmarco', 'scifact']   # only on the figure(s) holding these datasets (the top one); None = every figure
-SUPTITLE_SIZE = 15
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE + 2
 SUPTITLE_OFFSET = 0          # points of white space between the suptitle and the panels; the figure grows to fit it
 
 X_LABEL_SIZE = g.FONT_SIZE
-Y_LABEL_SIZE = g.FONT_SIZE
-TICK_SIZE = 8
+X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
+X_LABEL_SHARED_SIZE = g.FONT_SIZE + 2   # font size of that shared label
+X_LABEL_SHARED_OFFSET = 0   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
+Y_LABEL_SIZE = g.FONT_SIZE + 1
+TICK_SIZE = g.TICK_SIZE
 X_LABEL_EVERY_ROW = False   # False: only the bottom panel of each column
 Y_LABEL_EVERY_COL = False   # False: only the left column
-Y_LABEL_Y = 0.35             # y-label centre in axes fractions: 0.5 = middle, lower moves it down
+Y_LABEL_Y = 0.5              # y-label centre in axes fractions: 0.5 = middle, lower moves it down
 ALIGN_LABELS = True
 SHOW_ARROWS = True
 LOG_SUFFIX = ' (log)'
@@ -161,9 +179,9 @@ GRID = True
 
 LEGEND = True
 LEGEND_ON = ['msmarco-v2-25m', 'msmarco-v2-50m']   # only under the figure(s) holding these datasets (the bottom one); None = every figure
-LEGEND_ROWS = None          # None = g.METHOD_LEGEND_ROWS; or e.g. [['bins', 'tree', 'pacmann']]
-LEGEND_MARKER_SIZE = 6
-LEGEND_STYLE = dict(handlelength=1.5, fontsize=12)
+LEGEND_ROWS = [METHODS] if METHODS else None   # one legend line with every method; None = g.METHOD_LEGEND_ROWS
+LEGEND_MARKER_SIZE = g.MARKER_SIZE
+LEGEND_STYLE = dict(fontsize=g.LEGEND_SIZE)   # on top of g.LEGEND_STYLE and g.METHOD_LEGEND_STYLE
 
 FIG_NAME = 'fixed_mrr_sweep'
 TABLE_TITLE = lambda: ('WAN at fixed MRR@10 (lowest WAN within ± %.2f)' % TOL + ''.join(f'; {d} ± {x:.2f}' for d, x in TOL_BY_DATASET.items())
@@ -201,6 +219,19 @@ def auto_targets(per_method):
     top = max(r['mrr'] for runs in per_method.values() for r in runs)
     grid = [round(AUTO_STEP * i, DP) for i in range(1, int(top / AUTO_STEP) + 2)]
     return [t for t in grid if all(candidates(runs, t) for runs in per_method.values())]
+
+
+def round_y_tick(v, how):
+    """fixed_sweep hook: v moved onto a value TIME_FMT shows exactly (Y_TICK_DP decimals from 0.1 s up, whole ms
+    below); how = 'floor', 'ceil' or 'nearest'"""
+    if not ROUND_Y_TICKS:
+        return v
+    if v <= 0:   # only on a linear axis (the padding ran past 0): the tick goes on 0
+        return 0.0
+    unit = 10 ** -Y_TICK_DP if v >= 0.1 else 0.001
+    f = {'floor': math.floor, 'ceil': math.ceil, 'nearest': round}[how]
+    out = round(f(v / unit - (1e-9 if how == 'ceil' else -1e-9 if how == 'floor' else 0)) * unit, 6)
+    return max(out, unit)   # a positive v never rounds to 0 (a log axis can't take it)
 
 
 def make_plots(nested_data, datasets=None, rows=None, name=None):

@@ -20,6 +20,7 @@ import plot_bins_comm_vs_bs
 import plot_bins_vec_db
 import plot_dataset_costs
 import plot_fixed_dbsize_bars
+import plot_fixed_fraction
 import plot_fixed_mrr
 import plot_fixed_storage
 import plot_fixed_dbsize
@@ -50,15 +51,14 @@ if __name__ == '__main__':
     # This is the one for the main results.
 
     # ============================================== MAIN PAPER ==============================================
-    # plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
+    plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
     # SERVER_TIME_IN_WAN = True   # WAN latency = network + the real server computation, for this plot only (every other
     # plot_pareto_vs_latency.make_plots(load_results.with_server_time(nested_data) if SERVER_TIME_IN_WAN else nested_data)
-    plot_pareto_sweep.make_plots(all_data, score='mrr')
-    plot_fixed_dbsize_bars.make_plots(all_data)             # WAN vs database size (V1 8.8M, V2 25M / 50M) at 75% of
+    # plot_pareto_sweep.make_plots(all_data, score='mrr')
+    # plot_fixed_dbsize_bars.make_plots(all_data)             # WAN vs database size (V1 8.8M, V2 25M / 50M) at 75% of
 
     # ================================================ APPENDIX ==============================================
 
-    # plot_pareto_frontier.plot_pareto_frontier(nested_data)
     # plot_fixed_storage.make_plots(nested_data)
     # plot_bins_ablation_grid.make_plots(nested_data)  # bins: WAN, LAN, compute, comm vs bs and vs dpb
     # plot_bins_ablation_split.make_plots(nested_data)  # bins: storage, preproc, quality, a dataset each
