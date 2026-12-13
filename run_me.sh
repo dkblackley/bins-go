@@ -11,10 +11,12 @@
 #   DRY_RUN=1 bash run_me.sh             # show what it would submit, change nothing
 #   STAGES="bins tree" bash run_me.sh    # only some methods
 #   BATCH_MODES=drop bash run_me.sh      # only some BatchPIR modes (default: max drop bound, see below)
+#   BATCH_MODE_DATASETS="scifact nq msmarco fever dbpedia-entity" bash run_me.sh   # where drop / bound run
 #
 # BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): every config runs once per
 # mode. max = the default and every run before 2026-12-12 (old folder names); drop = PACMANN's partial batch retrieval
 # (folders end in _drop); bound = public bound, abort on overflow (folders end in _bound). Steps 4 and 6 run per mode.
+# drop and bound only run on the datasets in BATCH_MODE_DATASETS (default: scifact nq msmarco fever); max on all.
 #
 # What it does, in order:
 #   1. git pull --ff-only (NO_PULL=1 skips it); if this script changed, it restarts itself
@@ -134,10 +136,19 @@ main() {
     export QUEUED_FILE="logs/run_me/${ts}_queued.tsv"
     queued_dirs > "$QUEUED_FILE"
     echo "== resubmitting (jobs in the queue now cover $(grep -vc '^?' "$QUEUED_FILE") configs; those are skipped)"
-    local bm
+    local bm mode_ds
+    mode_datasets() {   # mode_datasets <mode> -> the datasets it runs on: all for max, else those in BATCH_MODE_DATASETS
+        local d out=""
+        for d in $datasets; do
+            [[ $1 == max || " ${BATCH_MODE_DATASETS:-scifact nq msmarco fever} " == *" $d "* ]] && out+="$d "
+        done
+        echo "$out"
+    }
     for bm in $modes; do
-        echo "== BatchPIR mode $bm$([[ $bm == max ]] || echo " (folders end in _$bm)")"
-        PIR_BATCH_MODE="$bm" STAGES="$stages" bash datasets/run_all.sh $datasets 2>&1 | grep -vE '^Queued\. Watch'
+        mode_ds=$(mode_datasets "$bm")
+        echo "== BatchPIR mode $bm$([[ $bm == max ]] || echo " (folders end in _$bm)"): ${mode_ds:-no dataset}"
+        [[ -n "$mode_ds" ]] || continue
+        PIR_BATCH_MODE="$bm" STAGES="$stages" bash datasets/run_all.sh $mode_ds 2>&1 | grep -vE '^Queued\. Watch'
     done
 
     # ---- 4b. caches nothing will use again: tree Cuckoo shapes whose every config has results, PACMANN graph files
@@ -153,9 +164,11 @@ main() {
 
     # ---- 6. summary
     for bm in $modes; do
+        mode_ds=$(mode_datasets "$bm")
+        [[ -n "$mode_ds" ]] || continue
         echo
-        echo "---- BatchPIR mode $bm"
-        env -u QUEUED_FILE PIR_BATCH_MODE="$bm" METHODS="$stages" bash check_runs.sh $datasets 2>/dev/null | awk '/^==== 3\./ { p = 1 } /^==== 4\./ { p = 0 } p'
+        echo "---- BatchPIR mode $bm: $mode_ds"
+        env -u QUEUED_FILE PIR_BATCH_MODE="$bm" METHODS="$stages" bash check_runs.sh $mode_ds 2>/dev/null | awk '/^==== 3\./ { p = 1 } /^==== 4\./ { p = 0 } p'
     done
     echo
     echo "Saved to logs/run_me/$ts.log. Later: bash check_runs.sh"
