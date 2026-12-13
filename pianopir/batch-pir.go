@@ -62,6 +62,13 @@ type SimpleBatchPianoPIR struct {
 	MaintainenceTime         float64
 	TotalPreProcs            uint
 
+	// Partition padding stats (constant_work.go): summed over Query calls.
+	batches            uint64 // Query calls that reached the partitions
+	requestedLookups   uint64 // rows asked for, duplicates included
+	droppedLookups     uint64 // rows never sent (BatchModeDrop only)
+	observedMaxLoadSum uint64 // the batch's largest real-row count in one partition
+	queryNumToMakeSum  uint64 // queries actually sent to each partition
+
 	// download is set when the whole DB is smaller than its Piano hints would be
 	// (DownloadIfCheaper): the client keeps rawDB and answers lookups locally.
 	download bool
@@ -279,6 +286,12 @@ func (p *SimpleBatchPianoPIR) PrintInfo() map[string]string {
 	metadata["TotalLANTimePadded"] = fmt.Sprintf("%v", paddedLANTime)
 	metadata["TotalWANTimePadded"] = fmt.Sprintf("%v", paddedWANTime)
 	metadata["CommCostPerBatchKB"] = fmt.Sprintf("%v", p.CommCostPerBatchOnline()/1024)
+	metadata["PIRBatchMode"] = BatchMode
+	metadata["BatchRequestedLookups"] = fmt.Sprintf("%d", p.requestedLookups)
+	metadata["BatchDroppedLookups"] = fmt.Sprintf("%d", p.droppedLookups)
+	metadata["BatchCount"] = fmt.Sprintf("%d", p.batches)
+	metadata["BatchObservedMaxLoadSum"] = fmt.Sprintf("%d", p.observedMaxLoadSum)
+	metadata["BatchQueriesPerPartitionSum"] = fmt.Sprintf("%d", p.queryNumToMakeSum)
 	metadata["PreprocessingTime"] = fmt.Sprintf("%v", p.InitialPreprocessingTime)
 	metadata["MaintainenceTime"] = fmt.Sprintf("%v", p.MaintainenceTime)
 	for k, v := range p.PreprocMetrics() {
@@ -436,9 +449,20 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	// Get average num ber partition and ALWAYS ROUND UP!
 	// queryNumToMake := (len(idx) + int(p.config.PartitionNum) - 1) / int(p.config.PartitionNum)
 
-	// first arrange the queries into the partitions
+	// first arrange the queries into the partitions. In the constant-work modes a row asked for twice is
+	// queried once (the client knows its own duplicates; the per-partition count stays public).
 	partitionQueries := make([][]uint64, p.config.PartitionNum)
+	var seen map[uint64]bool
+	if ConstantWork() {
+		seen = make(map[uint64]bool, len(idx))
+	}
 	for i := 0; i < len(idx); i++ {
+		if seen != nil {
+			if seen[idx[i]] {
+				continue
+			}
+			seen[idx[i]] = true
+		}
 		partitionIdx := idx[i] / p.config.PartitionSize
 		partitionQueries[partitionIdx] = append(partitionQueries[partitionIdx], idx[i])
 	}
@@ -449,8 +473,33 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 			maxLen = len(partitionQueries[i])
 		}
 	}
-	// Get maximum queries we can make
+	// How many queries each partition gets (constant_work.go):
+	//   max    the observed maximum load: nothing is dropped, but the count depends on the rows
+	//   bound  a public bound on the maximum load (overflow probability <= 2^-ConstantWorkFailureBits): error on
+	//          overflow, never a drop
+	//   drop   PACMANN's partial batch retrieval: a public cap of n/P; rows past it are never sent and come back
+	//          as a 1-word zero response (callers treat that as a dropped lookup)
 	queryNumToMake := maxLen
+	publicN := max(len(idx), int(p.config.BatchSize))
+	switch BatchMode {
+	case BatchModeBound:
+		queryNumToMake = constantWorkPartitionQueries(publicN, p.config.PartitionNum, ConstantWorkFailureBits)
+		if maxLen > queryNumToMake {
+			return nil, fmt.Errorf("BatchPIR constant-work overflow: %d queries in one partition, public bound is %d",
+				maxLen, queryNumToMake)
+		}
+	case BatchModeDrop:
+		queryNumToMake = max(publicN/int(p.config.PartitionNum), 1)
+	}
+	for i := range partitionQueries {
+		if over := len(partitionQueries[i]) - queryNumToMake; over > 0 {
+			p.droppedLookups += uint64(over)
+		}
+	}
+	p.requestedLookups += uint64(len(idx))
+	p.observedMaxLoadSum += uint64(maxLen)
+	p.queryNumToMakeSum += uint64(queryNumToMake)
+	p.batches++
 
 	//fmt.Println("partitionQueries: ", partitionQueries)
 

@@ -36,6 +36,8 @@ export DATASET_DIR="${DATASET_DIR:-$DATASETS_ROOT}"
 if [[ "${REAL:-0}" == 1 ]]; then export SIMULATE=0; else export SIMULATE=1; fi
 [[ "$SIMULATE" == 1 ]] && RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results_simulated}"   # simulated runs
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
+# BatchPIR mode being checked (slurm_common.sh): drop / bound folders end in _drop / _bound
+PIR_BATCH_MODE="${PIR_BATCH_MODE:-max}"; BATCH_SFX=""; [[ "$PIR_BATCH_MODE" == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
 BRES="${RESULTS_ROOT:-/scratch/dblackle/results}"
 SINCE_FILE="${SINCE_FILE:-logs/check/since}"
 if [[ "${1:-}" == "--mark" ]]; then
@@ -119,14 +121,14 @@ for d in $DATASETS; do
             sfx=""; [[ $vec == text && ( "${TEXT_FORMAT:-bow}" != bow || "${TEXT_ORDER:-3}" != 3 ) ]] && sfx="_${TEXT_FORMAT:-bow}o${TEXT_ORDER:-3}"
             [[ $vec =~ ^vb([0-9]+)r([0-9]+)i([0-9]+)(m([0-9]+))?$ ]] &&   # vec0 sweep (+ m<N>: query-term sweep)
                 sfx="_vb${BASH_REMATCH[1]}_vr${BASH_REMATCH[2]}_ib${BASH_REMATCH[3]}${BASH_REMATCH[4]:+_mt${BASH_REMATCH[5]}}"
-            echo "bins $ds $RES/bins${t}_${ds}_k${k}_bs${bs}_dpb${dpb}${sfx} vec=$vec k=$k bs=$bs dpb=$dpb"
+            echo "bins $ds $RES/bins${t}_${ds}_k${k}_bs${bs}_dpb${dpb}${sfx}${BATCH_SFX} vec=$vec k=$k bs=$bs dpb=$dpb"
         done
     fi
     if has pacmann; then
         # the grid of run_pacmann.slurm (--list: "index dataset k steps neighbours")
         PACMANN_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_pacmann.slurm --list 2>/dev/null |
         while read -r _ ds k st nb; do
-            echo "pacmann $ds $RES/pacmann_${ds}_k${k}_steps${st}_neighb${nb} k=$k steps=$st neighb=$nb"
+            echo "pacmann $ds $RES/pacmann_${ds}_k${k}_steps${st}_neighb${nb}${BATCH_SFX} k=$k steps=$st neighb=$nb"
         done
     fi
     if has tree; then
@@ -134,7 +136,7 @@ for d in $DATASETS; do
         DATASET="$d" SWEEP="${SWEEP:-all}" bash tree_sweep_grid.sh --list 2>/dev/null |
         while read -r _ ds B r s L q c; do
             B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
-            echo "tree $ds $RES/${tag}tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10 B=$B r=$r s=$s L=$L q=$q c=$c"
+            echo "tree $ds $RES/${tag}tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10${BATCH_SFX} B=$B r=$r s=$s L=$L q=$q c=$c"
         done
     fi
     if has treeabl; then
@@ -143,7 +145,7 @@ for d in $DATASETS; do
         DATASET="$d" bash tree_ablation_grid.sh --list 2>/dev/null |
         while read -r _ ds B r s L q c v; do
             B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}
-            echo "treeabl $ds $RES/${tag}treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10 variant=$v B=$B r=$r s=$s L=$L q=$q c=$c"
+            echo "treeabl $ds $RES/${tag}treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10${BATCH_SFX} variant=$v B=$B r=$r s=$s L=$L q=$q c=$c"
         done
     fi
     if has tiptoe; then

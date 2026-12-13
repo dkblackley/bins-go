@@ -72,6 +72,11 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
   `DATASETS`, `DATASET_EMBEDS` in `baselines/tiptoe/preprocess_tiptoe.py`, and `DATASET_SIZES` in `slurm_common.sh`
   (README 9).
 - **Memory/time estimates, buckets, partitions**: `slurm_common.sh`.
+- **BatchPIR mode** (`pianopir/constant_work.go`, `pir_app -pir-batch-mode`, slurm `PIR_BATCH_MODE`): `max` (default,
+  every run before 2026-12-12: pad partitions to the observed max load, not a public schedule), `drop` (PACMANN's
+  partial batch retrieval: public cap, extra rows dropped) or `bound` (public bound, abort on overflow). drop / bound
+  add `_drop` / `_bound` to the end of the folder name; `run_me.sh` runs every mode in `BATCH_MODES` (default all
+  three); the loader reads one mode (`PIR_BATCH_MODE`, `all` for comparisons, `run['batch_mode']`).
 - **Result folder names**: README 7.1. The same names are rebuilt in `queued_dirs` (`slurm_common.sh`),
   `check_runs.sh` and `plotting/load_results.py`, so change all of them together.
 - **Metrics written per run**: `main.go` (`calcMRR`, `calcRecall`, metadata) → `metadata.json`.

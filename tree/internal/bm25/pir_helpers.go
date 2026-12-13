@@ -35,7 +35,9 @@ func verifyPackedPIR(name string, pir *pianopir.SimpleBatchPianoPIR, data []uint
 	for i := uint64(0); i < sampleCount; i++ {
 		indices[i] = i * rowCount / sampleCount
 	}
+	pir.SetNoDrop(true) // every sampled row must come back, whatever -pir-batch-mode
 	responses, err := pir.Query(indices)
+	pir.SetNoDrop(false)
 	if err != nil {
 		return fmt.Errorf("%s PIR verification query failed: %w", name, err)
 	}

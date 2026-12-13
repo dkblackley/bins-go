@@ -32,6 +32,9 @@ func (c *PianoPIRClient) simQuery(idx uint64, server *PianoPIRServer, realQuery 
 		return ret, fmt.Errorf("idx %v is out of range", idx)
 	}
 	if v, ok := c.localCache[idx]; ok {
+		if c.constantWork { // as Query: a cache hit still sends a dummy query
+			server.simPrivateQuery()
+		}
 		return v, nil
 	}
 	if c.FinishedQueryNum >= c.MaxQueryNum {

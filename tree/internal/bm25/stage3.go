@@ -422,7 +422,7 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 	blockData := make(map[uint64][]byte)
 	for i, bid := range queryBlocks {
 		data := convertUint64ToBytes(responses[i])
-		if StrictPIR {
+		if StrictPIR && !droppedRow(responses[i]) {
 			entryBytes := sr.EmbedDim * sr.BytesPerElem * blockSize
 			start := int(bid) * entryBytes
 			end := min(start+entryBytes, len(sr.docEmbedMmap))

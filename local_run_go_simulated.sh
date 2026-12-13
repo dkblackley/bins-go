@@ -22,6 +22,8 @@
 #   MAX_GB          skip configs estimated above this, default 90% of this machine's RAM
 #   SIM_MEM_FACTOR  simulated RAM = this x the real-run model in slurm_common.sh, default 0.6 (a guess until measured;
 #                   every run logs its peak RSS to $SIM_RESULTS/resource_usage.tsv)
+#   PIR_BATCH_MODE  max (default), drop or bound (pianopir/constant_work.go); drop / bound add _drop / _bound to the
+#                   result folder names, as on hopper (slurm_common.sh)
 #   NORAM=1         also pass -noram: bins PIR DBs and every .npy embedding file are mmap'd from temp_storage/
 #                   (NORAM_DIR) instead of held in RAM. Same answers, slower. Estimates use NORAM_MEM_FACTOR
 #                   (default 0.3) instead of SIM_MEM_FACTOR. Needs disk space about the size of the DB
@@ -57,6 +59,8 @@ if [[ -n "${NORAM:-}" ]]; then
     SIM_MEM_FACTOR="${NORAM_MEM_FACTOR:-0.3}"
     EXTRA_ARGS="-simulate -noram -noram-dir ${NORAM_DIR:-$PWD/temp_storage}"
 fi
+PIR_BATCH_MODE="${PIR_BATCH_MODE:-max}"; BATCH_SFX=""; [[ $PIR_BATCH_MODE == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
+EXTRA_ARGS+=" -pir-batch-mode $PIR_BATCH_MODE"
 MAX_GB="${MAX_GB:-$(awk '/^MemTotal:/ { printf "%d", $2 * 0.9 / 1048576 }' /proc/meminfo)}"
 mkdir -p "$SIM_RESULTS"
 case "$DATASETS_ROOT$SIM_RESULTS$PWD" in *" "*) echo "Paths with spaces are not supported" >&2; exit 1 ;; esac
@@ -205,7 +209,7 @@ for d in $DATASETS; do
             while read -r _ _ k st nb; do   # the grid of run_pacmann.slurm (--list: "index dataset k steps neighbours")
                 # rough model: embeddings + the NGT graph build (several copies of the vectors) + 2 GB
                 gb=$(awk -v n="$n" -v nb="$nb" 'BEGIN { printf "%d", n * (768 * 4 + nb * 16) / 1e9 + 3 }')
-                add "$(sim_gb "$gb")" pacmann "$d" "$SIM_RESULTS/pacmann_${d}_k${k}_steps${st}_neighb${nb}" \
+                add "$(sim_gb "$gb")" pacmann "$d" "$SIM_RESULTS/pacmann_${d}_k${k}_steps${st}_neighb${nb}${BATCH_SFX}" \
                     ./pir_app -n "$n" -t pacmann -name "$d" -k "$k" -steps "$st" -neighb "$nb" \
                     -dataset "$DATASET_DIR" -debug 1 -dim 192
             done < <(PACMANN_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_pacmann.slurm --list)
@@ -224,7 +228,7 @@ for d in $DATASETS; do
             tree_paths "$d" "$B" "$r" "$s"
             read -r ch lf <<< "$(tree_cuckoo "$d")"
             kicks=$([[ "$ch" == 3 ]] && echo 5000 || echo 1000)
-            od="$SIM_RESULTS/$(tree_cuckoo_tag "$d")tree_grid_${d}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
+            od="$SIM_RESULTS/$(tree_cuckoo_tag "$d")tree_grid_${d}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10${BATCH_SFX}"
             cache=""; [[ -n "$CACHE_SUBDIR" ]] && cache="--cuckoo-cache-dir $PWD/cuckoo_cache/$CACHE_SUBDIR/sim_L${L}_q${q}_c${c}"
             add "$(sim_gb "$(tree_mem_gb "$d" "$B" "$r" "$s")")" tree "$d" "$od" \
                 ./pir_app -t tree -name "$d" -n "$DB_SIZE" -dim 192 -dataset "$DATASET_DIR" \
@@ -252,8 +256,8 @@ echo "($(wc -l < "$PLAN") to run; details in $PLAN and $SKIPS)"
 [[ $MODE == plan ]] && exit 0
 
 # ============================================================================================== run
-if ! { [[ -x ./pir_app ]] && ./pir_app -h 2>&1 | grep -q -- '-simulate'; }; then
-    echo "Building pir_app (needs the -simulate flag)"
+if ! { [[ -x ./pir_app ]] && ./pir_app -h 2>&1 | grep -q -- '-pir-batch-mode'; }; then
+    echo "Building pir_app (needs the -simulate and -pir-batch-mode flags)"
     [[ -f "$HOME/opt/pacmann_env.sh" ]] && source "$HOME/opt/pacmann_env.sh"
     go build -o pir_app ./main.go || exit 1
 fi
@@ -279,8 +283,8 @@ run_one() {   # <est GB> <method> <dataset> <out dir> <command line>
     fi
     if [[ $method == pacmann ]]; then   # this config's NGT graph, as run_pacmann.slurm cleans it up
         local k st nb n=${argv[2]} name; name=$(basename "$od")
-        k=${name##*_k}; k=${k%%_*}; st=${name##*_steps}; st=${st%%_*}; nb=${name##*_neighb}
-        local prefix="$DATASET_DIR/$d/${d}_corpus_embed_f32_${n}_192_${nb}_neigh${nb}_step${st}_k${k}"
+        k=${name##*_k}; k=${k%%_*}; st=${name##*_steps}; st=${st%%_*}; nb=${name##*_neighb}; nb=${nb%%_*}
+        local prefix="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}/${d}_corpus_embed_f32_${n}_192_${nb}_neigh${nb}_step${st}_k${k}${BATCH_SFX}"
         rm -rf -- "${prefix}.ngt" "${prefix}_graph.npy"
     fi
     if [[ $method == tree && $cmd == *--cuckoo-cache-dir* ]]; then rm -rf -- "${cmd##*--cuckoo-cache-dir }"; fi

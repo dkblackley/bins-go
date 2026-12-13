@@ -115,7 +115,7 @@ build_treeabl_bsize() {   # dataset max_q r q
 }
 
 treeabl_out_dir() {   # dataset B r s L q c variant -> results folder (same rule in queued_dirs, check_runs.sh, load_results.py)
-    echo "${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/$(tree_cuckoo_tag "$1")treeabl_${8}_${1}_b${2}_r${3}_s${4}_L${5}_q${6}_c${7}_k10"
+    echo "${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/$(tree_cuckoo_tag "$1")treeabl_${8}_${1}_b${2}_r${3}_s${4}_L${5}_q${6}_c${7}_k10${BATCH_SFX:-}"
 }
 
 # centroid runs: no Cuckoo tables, so the heap is the base (4 GB), ~250 B per doc of ID maps, the Stage 3 batch PIR's

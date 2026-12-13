@@ -402,7 +402,7 @@ tree_plan() {
         local d=${DATA_ARR[$i]} B=${B_ARR[$i]} r=${R_ARR[$i]} s=${S_ARR[$i]}
         # already finished (same folder name as run_tree_pir_old.slurm): counted by group_plan, not submitted
         local tag; tag=$(tree_cuckoo_tag "$d")
-        local od="${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/${tag}tree_grid_${d}_b${B}_r${r}_s${s}_L${L_ARR[$i]}_q${QWORDS_ARR[$i]}_c${KCAND_ARR[$i]}_k10"
+        local od="${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/${tag}tree_grid_${d}_b${B}_r${r}_s${s}_L${L_ARR[$i]}_q${QWORDS_ARR[$i]}_c${KCAND_ARR[$i]}_k10${BATCH_SFX:-}"
         if [[ -z "${FORCE:-}" && -s "$od/metadata.json" ]]; then
             echo "$d $B $r $s ${L_ARR[$i]} ${QWORDS_ARR[$i]} ${KCAND_ARR[$i]} ${MAX_Q_ARR[$i]} 0 0 - done"; continue
         fi

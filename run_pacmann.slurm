@@ -144,7 +144,10 @@ SIM_ARGS=()
 if [[ "${SIMULATE:-0}" == 1 ]]; then RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results_simulated}"; SIM_ARGS=(-simulate); fi
 # NORAM=1: -noram, the .npy embeddings are mmap'd instead of read into RAM (for pacmann that is all -noram moves)
 [[ "${NORAM:-0}" == 1 ]] && SIM_ARGS+=(-noram -noram-dir "${NORAM_DIR:-temp_storage}")
-OUT_DIR="${RESULTS_DIR:-/scratch/$USER/results}/${method}_${dataset}_k${k_val}_steps${steps_val}_neighb${neighb_val}"
+# BatchPIR mode (slurm_common.sh PIR_BATCH_MODE): drop / bound add _drop / _bound to the folder and graph file names
+PIR_BATCH_MODE="${PIR_BATCH_MODE:-max}"; BATCH_SFX=""; [[ "$PIR_BATCH_MODE" == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
+SIM_ARGS+=(-pir-batch-mode "$PIR_BATCH_MODE")
+OUT_DIR="${RESULTS_DIR:-/scratch/$USER/results}/${method}_${dataset}_k${k_val}_steps${steps_val}_neighb${neighb_val}${BATCH_SFX}"
 # OUT_DIR="../results/${method}_${dataset}_k${k_val}_steps${steps_val}_neighb${neighb_val}"
 if [[ -s "${OUT_DIR}/metadata.json" && -z "${FORCE:-}" ]]; then
     echo "Already done: ${OUT_DIR} (set FORCE=1 to rerun)"; finished=1; exit 0
@@ -175,7 +178,7 @@ echo "========================================"
 
 cleanup() {
     # pir_app writes the graph to /scratch/$USER/pac (Pacmann/private-search.go) and never reads it back
-    local prefix="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}/${dataset}_corpus_embed_f32_${DB_SIZE}_192_${neighb_val}_neigh${neighb_val}_step${steps_val}_k${k_val}"
+    local prefix="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}/${dataset}_corpus_embed_f32_${DB_SIZE}_192_${neighb_val}_neigh${neighb_val}_step${steps_val}_k${k_val}${BATCH_SFX}"
     rm -rf -- "${prefix}.ngt" "${prefix}_graph.npy"
 }
 

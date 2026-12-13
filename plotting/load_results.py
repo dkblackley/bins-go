@@ -650,9 +650,11 @@ def _load_folder(folder, candidates):
         log.error("%s (%s): corrupted metadata.json (%s)", folder, results_dir, err)
         return 'bad_json', None, None
 
-    run = PARSERS[method](name, meta)
+    base, batch_mode = split_batch_mode(name)
+    run = PARSERS[method](base, meta)   # parsed without the _drop / _bound suffix: the same config keys in every mode
     if run is None:
         return 'skipped', None, None
+    run['batch_mode'] = batch_mode
     # simulated runs write -1 for every timing they don't measure: NaN, not a negative per-query time
     for key, value in run.items():
         if isinstance(value, float) and value < 0:
@@ -664,8 +666,26 @@ def _load_folder(folder, candidates):
 OLD_TREE_FORMAT_OK = re.compile(r'^tree_grid_.*_c\d+_k\d+$')   # the current tree folder format (with c = k_candidates)
 
 
+BATCH_MODE_SUFFIX = re.compile(r'_(drop|bound)$')
+
+
+def split_batch_mode(name):
+    """(name without its BatchPIR mode suffix, mode): 'x_drop' -> ('x', 'drop'), 'x_bound' -> ('x', 'bound'), a name
+    without one is a max run (the default, slurm_common.sh PIR_BATCH_MODE). Works on 'h3_lf0.88/<name>' too."""
+    m = BATCH_MODE_SUFFIX.search(name)
+    return (name[:m.start()], m[1]) if m else (name, 'max')
+
+
+def wanted_batch_mode(folder):
+    """True if g.PIR_BATCH_MODE loads this folder (bins / pacmann / tree only; 'all' loads every mode)."""
+    if os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS + ('treeabl',):
+        return True
+    return g.PIR_BATCH_MODE == 'all' or split_batch_mode(folder)[1] == g.PIR_BATCH_MODE
+
+
 def _folder_dataset(name):
     """dataset of a bins / pacmann / tree folder name, or None"""
+    name = split_batch_mode(name)[0]
     for pattern in (BINS_NAME, PACMANN_NAME, TREE_NAME):
         m = pattern.match(name)
         if m:
@@ -697,7 +717,9 @@ def load_tree_ablation(results_dirs=None, datasets=None):
             log.warning("tree ablation: %s is not a folder, skipped", results_dir)
             continue
         for folder in _list_folders(results_dir):
-            name = os.path.basename(folder)
+            if not wanted_batch_mode(folder):   # g.PIR_BATCH_MODE, as load_results
+                continue
+            name, batch_mode = split_batch_mode(os.path.basename(folder))
             m = TREEABL_NAME.match(name)
             if not m or folder in seen or (datasets and m['dataset'] not in datasets):
                 continue
@@ -716,7 +738,7 @@ def load_tree_ablation(results_dirs=None, datasets=None):
             for key, value in run.items():   # simulated timings are -1: NaN
                 if isinstance(value, float) and value < 0:
                     run[key] = math.nan
-            run.update(folder=folder, results_dir=results_dir, source='simulated')
+            run.update(folder=folder, results_dir=results_dir, source='simulated', batch_mode=batch_mode)
             seen.add(folder)
             runs.append(run)
     return runs
@@ -742,7 +764,8 @@ def current_grid(path=None):
 
 def in_current_grid(folder, grid):
     """True if `folder` is kept by the current-grid filter: not a grid method, or listed in `grid`."""
-    return grid is None or os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS or folder in grid
+    return (grid is None or os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS
+            or split_batch_mode(folder)[0] in grid)
 
 
 def current_grid_only(nested_data, grid=None):
@@ -824,6 +847,7 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     off_grid = Counter()
     # folder -> [(results_dir, source), ...] in priority order; each folder is loaded once, from the first of these
     # with a metadata.json (a real run beats a simulated one; a real folder without metadata.json falls through)
+    other_mode = Counter()   # folders of another BatchPIR mode (g.PIR_BATCH_MODE)
     candidates = {}
     for results_dir, source in sources:
         if not os.path.isdir(results_dir):
@@ -834,10 +858,16 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
             # a mixed extra folder (datasets/results) only gives its baselines, see g.EXTRA_METHODS
             if is_extra and g.EXTRA_METHODS and os.path.basename(folder).split('_', 1)[0] not in g.EXTRA_METHODS:
                 continue
+            if not wanted_batch_mode(folder):
+                other_mode[split_batch_mode(folder)[1]] += 1
+                continue
             if not in_current_grid(folder, grid):
                 off_grid[os.path.basename(folder).split('_', 1)[0]] += 1
                 continue
             candidates.setdefault(folder, []).append((results_dir, source))
+    if other_mode:
+        log.info("PIR_BATCH_MODE=%s: left out %s", g.PIR_BATCH_MODE,
+                 ', '.join(f'{n} {m}-mode folders' for m, n in sorted(other_mode.items())))
     if grid is not None:
         log.info("current-grid filter (%s, %d configs): %s", g.CURRENT_GRID_FILE, len(grid),
                  'skipped ' + ', '.join(f'{n} {m} folders not in it' for m, n in sorted(off_grid.items()))

@@ -10,6 +10,11 @@
 #   bash run_me.sh nq fever              # only these datasets
 #   DRY_RUN=1 bash run_me.sh             # show what it would submit, change nothing
 #   STAGES="bins tree" bash run_me.sh    # only some methods
+#   BATCH_MODES=drop bash run_me.sh      # only some BatchPIR modes (default: max drop bound, see below)
+#
+# BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): every config runs once per
+# mode. max = the default and every run before 2026-12-12 (old folder names); drop = PACMANN's partial batch retrieval
+# (folders end in _drop); bound = public bound, abort on overflow (folders end in _bound). Steps 4 and 6 run per mode.
 #
 # What it does, in order:
 #   1. git pull --ff-only (NO_PULL=1 skips it); if this script changed, it restarts itself
@@ -71,11 +76,13 @@ main() {
     local started; started=$(date +%FT%T)
     local datasets="${*:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
     local stages="${STAGES:-bins pacmann tree}"
+    local modes="${BATCH_MODES:-max drop bound}"
+    export BATCH_MODES="$modes"   # clean_caches.sh (here and at the end of every tree job) keeps tables until all are done
     [[ "${REAL:-0}" == 1 && -z "${STAGES:-}" ]] && stages+=" tiptoe coeus"   # real Tiptoe / Coeus (timed) with the real runs
     local mode="REAL runs (REAL=1)"
     [[ "$SIMULATE" == 1 ]] && mode="simulated$([[ "$NORAM" == 1 ]] && echo ", low-RAM (-noram)") (REAL=1 for real runs)"
     echo "run_me.sh $started  datasets: $datasets  stages: $stages${DRY_RUN:+  (DRY_RUN: nothing is submitted)}"
-    echo "   mode: $mode"
+    echo "   mode: $mode, BatchPIR modes: $modes"
     git log -1 --format='   code: %h %ci %s'
 
     # ---- 2. exec bits
@@ -127,7 +134,11 @@ main() {
     export QUEUED_FILE="logs/run_me/${ts}_queued.tsv"
     queued_dirs > "$QUEUED_FILE"
     echo "== resubmitting (jobs in the queue now cover $(grep -vc '^?' "$QUEUED_FILE") configs; those are skipped)"
-    STAGES="$stages" bash datasets/run_all.sh $datasets 2>&1 | grep -vE '^Queued\. Watch'
+    local bm
+    for bm in $modes; do
+        echo "== BatchPIR mode $bm$([[ $bm == max ]] || echo " (folders end in _$bm)")"
+        PIR_BATCH_MODE="$bm" STAGES="$stages" bash datasets/run_all.sh $datasets 2>&1 | grep -vE '^Queued\. Watch'
+    done
 
     # ---- 4b. caches nothing will use again: tree Cuckoo shapes whose every config has results, PACMANN graph files
     #      of configs not queued (pir_app never reads them back). After the resubmit, so the new jobs count as users.
@@ -141,8 +152,11 @@ main() {
     fi
 
     # ---- 6. summary
-    echo
-    env -u QUEUED_FILE METHODS="$stages" bash check_runs.sh $datasets 2>/dev/null | awk '/^==== 3\./ { p = 1 } /^==== 4\./ { p = 0 } p'
+    for bm in $modes; do
+        echo
+        echo "---- BatchPIR mode $bm"
+        env -u QUEUED_FILE PIR_BATCH_MODE="$bm" METHODS="$stages" bash check_runs.sh $datasets 2>/dev/null | awk '/^==== 3\./ { p = 1 } /^==== 4\./ { p = 0 } p'
+    done
     echo
     echo "Saved to logs/run_me/$ts.log. Later: bash check_runs.sh"
 }

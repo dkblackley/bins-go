@@ -471,17 +471,14 @@ func (c *PianoPIRClient) Query(idx uint64, server *PianoPIRServer, realQuery boo
 		return ret, fmt.Errorf("idx %v is out of range", idx)
 	}
 
-	//// if the idx is in the local cache, then return the result from the local cache
-	//if v, ok := c.localCache[idx]; ok {
-	//	if c.constantWork {
-	//		if err := c.constantWorkDummyQuery(idx, server); err != nil {
-	//			return ret, err
-	//		}
-	//	}
-	//	return v, nil
-	//}
-
+	// if the idx is in the local cache, return it from there; in constant-work mode still send a dummy query, so
+	// the server can't see the repeat
 	if v, ok := c.localCache[idx]; ok {
+		if c.constantWork {
+			if err := c.constantWorkDummyQuery(idx, server); err != nil {
+				return ret, err
+			}
+		}
 		return v, nil
 	}
 

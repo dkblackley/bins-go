@@ -80,7 +80,7 @@ CUCKOO_KICKS=$([[ "$CUCKOO_HASHES" == 3 ]] && echo 5000 || echo 1000)
 CUCKOO_TAG=""
 [[ "$CUCKOO_HASHES" != 2 || "$CUCKOO_LF" != 0.4 ]] && CUCKOO_TAG="h${CUCKOO_HASHES}_lf${CUCKOO_LF}/"
 # _c<k_candidates> is part of the name now that k_candidates is swept (load_results.py reads it)
-OUT_DIR="${RESULTS_DIR:-/scratch/$USER/results}/${CUCKOO_TAG}tree_grid_${dataset}_b${B_val}_r${r_val}_s${s_val}_L${L_val}_q${q_words_val}_c${k_cand_val}_k10"
+OUT_DIR="${RESULTS_DIR:-/scratch/$USER/results}/${CUCKOO_TAG}tree_grid_${dataset}_b${B_val}_r${r_val}_s${s_val}_L${L_val}_q${q_words_val}_c${k_cand_val}_k10${BATCH_SFX}"
 [[ -n "$variant" ]] && OUT_DIR=$(treeabl_out_dir "$dataset" "$B_val" "$r_val" "$s_val" "$L_val" "$q_words_val" "$k_cand_val" "$variant")
 if [[ -s "${OUT_DIR}/metadata.json" && -z "${FORCE:-}" ]]; then
     echo "Already done: ${OUT_DIR} (set FORCE=1 to rerun)"; exit 0

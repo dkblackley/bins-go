@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	pianopir "github.com/dkblackley/bins-go/pir-old"
 	"hash/fnv"
 	"io"
 	"math"
@@ -129,6 +130,9 @@ func (table *CuckooTable) verifyResponse(slot uint64, response []uint64) error {
 	}
 	if uint64(len(response)) != table.EntryWords {
 		return fmt.Errorf("%s Cuckoo slot %d returned %d words; want %d", table.Name, slot, len(response), table.EntryWords)
+	}
+	if droppedRow(response) {
+		return nil // left out by -pir-batch-mode drop: an all-zero row, decodes as "not found"
 	}
 	expected := table.Data[slot*table.EntryWords : (slot+1)*table.EntryWords]
 	for word := range expected {
@@ -539,4 +543,18 @@ func forEachIDMapRecord(path string, visit func(termID, nodeID uint32, rowIndex 
 			return err
 		}
 	}
+}
+
+// droppedRow reports whether a PIR response is a row PACMANN-style partial batch retrieval left out
+// (pir-old BatchDrop): those come back all zero, so StrictPIR must not compare them with the plaintext.
+func droppedRow(response []uint64) bool {
+	if !pianopir.BatchDrop {
+		return false
+	}
+	for _, w := range response {
+		if w != 0 {
+			return false
+		}
+	}
+	return true
 }

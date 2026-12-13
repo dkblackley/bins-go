@@ -41,12 +41,14 @@ n_exp=$(wc -l < "$tmp/expected")
 ( cd "$RES" && { find . -mindepth 1 -maxdepth 1 -type d \( -name 'bins_*' -o -name 'pacmann_*' -o -name 'tree_*' \)
                  find . -mindepth 2 -maxdepth 2 -type d -path './h*_lf*/*' \( -name 'bins_*' -o -name 'pacmann_*' -o -name 'tree_*' \); } |
   sed 's|^\./||' | sort -u ) > "$tmp/present"
-comm -23 "$tmp/present" "$tmp/expected" > "$tmp/extra"
+# drop / bound runs (PIR_BATCH_MODE, slurm_common.sh) are the same configs with _drop / _bound at the end
+awk 'NR == FNR { e[$0] = 1; next } { b = $0; sub(/_(drop|bound)$/, "", b); if (!(b in e)) print }' \
+    "$tmp/expected" "$tmp/present" > "$tmp/extra"
 
 echo "results:  $RES"
 echo "archive:  $ARCHIVE"
 echo "expected: $n_exp configs (run_me.sh grids for: $DATASETS)"
-echo "present:  $(wc -l < "$tmp/present") run folders, kept $(comm -12 "$tmp/present" "$tmp/expected" | wc -l), extra $(wc -l < "$tmp/extra")"
+echo "present:  $(wc -l < "$tmp/present") run folders, kept $(( $(wc -l < "$tmp/present") - $(wc -l < "$tmp/extra") )), extra $(wc -l < "$tmp/extra")"
 echo
 echo "extra folders per method / dataset:"
 sed -E 's|^h[^/]*/||; s/^(bins|pacmann|tree)_(vec[0-9]_|text_|grid_)?([a-z0-9-]+)_.*/\1 \3/' "$tmp/extra" | sort | uniq -c | sort -rn

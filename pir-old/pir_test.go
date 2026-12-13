@@ -452,3 +452,69 @@ func TestAESPerf(t *testing.T) {
 	t.Logf("XorSlices time = %v\n", end.Sub(start))
 	t.Logf("average time = %v ns", end.Sub(start).Nanoseconds()/int64(n))
 }
+
+// BatchDrop (PACMANN's partial batch retrieval): every partition gets the same public number of queries, the rows past
+// the cap in an overloaded partition come back all zero (counted in DroppedLookups), the rest are exact, and SetNoDrop
+// (the tree's startup verification) gets every row back.
+func TestBatchPIRDropMode(t *testing.T) {
+	const (
+		dbSize    = uint64(8192)
+		batchSize = uint64(32)
+	)
+	rawDB := make([]uint64, dbSize)
+	for i := range rawDB {
+		rawDB[i] = uint64(i) + 17
+	}
+	pir := NewSimpleBatchPianoPIR(dbSize, 8, batchSize, rawDB, 20)
+	pir.SetConstantWork(true)
+	pir.Preprocessing()
+	BatchDrop = true
+	defer func() { BatchDrop = false }()
+
+	// 3 rows in partition 0, one in each of the others: cap = len/P = 1 (P = 16), so 2 rows of partition 0 drop
+	P, size := pir.Config().PartitionNum, pir.Config().PartitionSize
+	indices := []uint64{0, 1, 2}
+	for i := uint64(1); i < P; i++ {
+		indices = append(indices, i*size+i)
+	}
+	calls := func() (n uint64) {
+		for _, s := range pir.subPIR {
+			n += s.server.privateQueryCount
+		}
+		return n
+	}
+	before, droppedBefore := calls(), DroppedLookups.Load()
+	responses, err := pir.Query(indices)
+	if err != nil {
+		t.Fatalf("drop-mode query failed: %v", err)
+	}
+	wantPer := max(len(indices)/int(P), 1)
+	if got, want := calls()-before, uint64(wantPer)*P; got != want {
+		t.Fatalf("made %d server queries; want public %d (%d per partition)", got, want, wantPer)
+	}
+	zero := 0
+	for i, row := range indices {
+		if responses[i][0] == 0 {
+			zero++
+			continue
+		}
+		if responses[i][0] != rawDB[row] {
+			t.Fatalf("row %d: got %#x, want %#x", row, responses[i][0], rawDB[row])
+		}
+	}
+	if dropped := DroppedLookups.Load() - droppedBefore; zero != 2 || dropped != 2 {
+		t.Fatalf("%d zero rows, %d counted as dropped; want 2 and 2", zero, dropped)
+	}
+
+	pir.SetNoDrop(true)
+	responses, err = pir.Query(indices)
+	pir.SetNoDrop(false)
+	if err != nil {
+		t.Fatalf("no-drop query failed: %v", err)
+	}
+	for i, row := range indices {
+		if responses[i][0] != rawDB[row] {
+			t.Fatalf("SetNoDrop row %d: got %#x, want %#x", row, responses[i][0], rawDB[row])
+		}
+	}
+}

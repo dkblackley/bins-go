@@ -66,6 +66,9 @@ func (c *PianoPIRClient) simQuery(idx uint64, server *PianoPIRServer, realQuery 
 		return ret, fmt.Errorf("idx %v is out of range", idx)
 	}
 	if v, ok := c.localCache[idx]; ok {
+		if ConstantWork() { // still charge a query, as PianoPIRClient.Query sends one
+			server.simPrivateQuery(offsets)
+		}
 		return v[0], nil
 	}
 	if c.FinishedQueryNum >= c.MaxQueryNum {

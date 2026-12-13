@@ -103,7 +103,16 @@ func PacmannMain(args *globals.Args) *PIRGraphInfo {
 	// q = queryNum
 	nonPrivateMode = false
 	// workingDir := filepath.Dir(inputFile)
-	workingDir := filepath.Dir("/scratch/dblackle/pac/")
+	// NGT index + graph cache: $PACMANN_CACHE_DIR (as clean_caches.sh), default /scratch/$USER/pac. It is created if
+	// missing: NGT can't create its index in a missing folder and only prints an error, and the graph built from
+	// that null index is garbage (local runs scored MRR ~0.15 instead of ~0.64).
+	workingDir := os.Getenv("PACMANN_CACHE_DIR")
+	if workingDir == "" {
+		workingDir = filepath.Join("/scratch", os.Getenv("USER"), "pac")
+	}
+	if err := os.MkdirAll(workingDir, 0o755); err != nil {
+		log.Fatalf("PACMANN cache dir %s: %v", workingDir, err)
+	}
 	fmt.Println("Working directory: ", workingDir)
 	dataName := filepath.Base(inputFile)
 	dataName = strings.TrimSuffix(dataName, filepath.Ext(dataName))
@@ -143,14 +152,27 @@ func PacmannMain(args *globals.Args) *PIRGraphInfo {
 
 			// we will use the default name
 			// add neighbor and step num to name
-			uniq_nam := fmt.Sprintf("%s_neigh%d_step%d_k%d_graph.npy", dataset, m, stepN, k)
+			uniq_nam := fmt.Sprintf("%s_neigh%d_step%d_k%d%s_graph.npy", dataset, m, stepN, k, batchModeTag())
 			graphFileName = filepath.Join(workingDir, uniq_nam)
 		}
 
+		// PACMANN_GRAPH_CACHE=1 (local experiments only): the NGT graph depends only on the vectors and m, so reuse
+		// <dataset>_neigh<m>_graph.npy across steps/k/runs instead of rebuilding it every run.
+		cached := ""
+		if os.Getenv("PACMANN_GRAPH_CACHE") == "1" {
+			cached = filepath.Join(workingDir, fmt.Sprintf("%s_neigh%d_graph.npy", dataset, m))
+		}
+		if cached != "" {
+			if g, err := graphann.LoadIntMatrixFromFile(cached, n, m); err == nil {
+				log.Printf("PACMANN_GRAPH_CACHE: loaded %s", cached)
+				graph = g
+				goto graphReady
+			}
+		}
 		// in this case we need to generate the graph
 		log.Printf("Graph file %s does not exist. Generating the graph...\n", graphFileName)
 		start := time.Now()
-		uniq_ngt := fmt.Sprintf("%s_neigh%d_step%d_k%d", dataset, m, stepN, k)
+		uniq_ngt := fmt.Sprintf("%s_neigh%d_step%d_k%d%s", dataset, m, stepN, k, batchModeTag())
 		graph = graphann.BuildGraph(n, dim, m, vectors, workingDir, uniq_ngt)
 		end := time.Now()
 		graphann.SaveGraphToFile(graphFileName, graph)
@@ -163,6 +185,9 @@ func PacmannMain(args *globals.Args) *PIRGraphInfo {
 		fmt.Fprintf(auxFile, "Dataset: %s\n", dataset)
 		fmt.Fprintf(auxFile, "Graph generation time: %v\n", end.Sub(start))
 		args.Metadata["GraphGenerationTime"] = fmt.Sprintf("%v", end.Sub(start))
+		if cached != "" {
+			graphann.SaveGraphToFile(cached, graph)
+		}
 
 		//if _, err := os.Stat(graphFileName); os.IsNotExist(err) {
 		//	// in this case we need to generate the graph
@@ -188,6 +213,7 @@ func PacmannMain(args *globals.Args) *PIRGraphInfo {
 		//}
 	}
 
+graphReady:
 	// step 3: load queries
 	q := int(queryNum)
 
@@ -635,7 +661,11 @@ func (g *PIRGraphInfo) GetVertexInfo(vertexIds []int) ([]graphann.Vertex, error)
 	*/
 
 	vertices := make([]graphann.Vertex, len(vertexIds))
+	entryWords := len(g.rawDB[0])
 	for i, response := range responses {
+		if len(response) < entryWords { // dropped by -pir-batch-mode drop: an all-zero entry, as PACMANN's own code
+			response = make([]uint64, entryWords)
+		}
 		vector, neighbors := Entry2VectorAndNeighbors(g.Dim, g.M, response)
 		vertices[i] = graphann.Vertex{
 			Id:        vertexIds[i],
@@ -685,4 +715,14 @@ func (g *PIRGraphInfo) GetStartVertex() ([]graphann.Vertex, error) {
 	}
 
 	return ret, nil
+}
+
+// batchModeTag is "" for the default BatchPIR mode (max) and "_drop" / "_bound" otherwise: the NGT index and graph
+// file names carry it (as the result folders do), so a drop and a bound job of the same config, which may run at the
+// same time, never build into or delete each other's files (run_pacmann.slurm cleanup, clean_caches.sh).
+func batchModeTag() string {
+	if pianopir.BatchMode == pianopir.BatchModeMax {
+		return ""
+	}
+	return "_" + pianopir.BatchMode
 }

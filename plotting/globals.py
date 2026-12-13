@@ -57,6 +57,13 @@ if not os.path.isdir(_SIM_DEFAULT):
     _SIM_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results_simulated'))
 SIMULATED_RESULTS_DIR = os.environ.get('SIMULATED_RESULTS_DIR', _SIM_DEFAULT)
 SIMULATED_RESULTS_DIRS = [d for d in SIMULATED_RESULTS_DIR.split(os.pathsep) if d]
+# BatchPIR mode of the bins / pacmann / tree runs to load (pianopir/constant_work.go, slurm_common.sh PIR_BATCH_MODE):
+# max (default: every run before 2026-12-12, old folder names), drop (folders ending in _drop: PACMANN's partial batch
+# retrieval) or bound (_bound: public bound, abort on overflow). 'all' loads every mode, each run tagged
+# run['batch_mode']: for comparing modes, not for the normal plots (each config would appear once per mode).
+PIR_BATCH_MODE = os.environ.get('PIR_BATCH_MODE', 'max')
+if PIR_BATCH_MODE not in ('max', 'drop', 'bound', 'all'):
+    raise ValueError(f"PIR_BATCH_MODE={PIR_BATCH_MODE!r}: want max, drop, bound or all")
 FALLBACK_TO_SIMULATED = os.environ.get('FALLBACK_TO_SIMULATED', '1') != '0'
 # ONLY_SIMULATED (on by default): read SIMULATED_RESULTS_DIRS only, no RESULTS_DIRS and no fallback to a real run
 # when a simulated one is missing. EXTRA_RESULTS_DIRS (Tiptoe/Coeus, always simulated) are still read. Overrides

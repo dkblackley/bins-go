@@ -607,6 +607,15 @@ func (c *PianoPIRClient) Query(idx uint64, server *PianoPIRServer, realQuery boo
 
 	// if the idx is in the local cache, then return the result from the local cache
 	if v, ok := c.localCache[idx]; ok {
+		if ConstantWork() { // still send a query, so the server can't see the repeat
+			offsets := make([]uint32, c.config.SetSize)
+			for i := uint64(0); i < c.config.SetSize; i++ {
+				offsets[i] = uint32(rand.Uint64() & (c.config.ChunkSize - 1))
+			}
+			if _, err := server.PrivateQuery(offsets); err != nil {
+				return ret, err
+			}
+		}
 		return v[0], nil
 	}
 

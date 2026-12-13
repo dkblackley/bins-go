@@ -27,7 +27,19 @@ if [[ -n "${SLURM_MEM_PER_NODE:-}" && -z "${GOMEMLIMIT:-}" ]]; then export GOMEM
 if [[ "${SIMULATE:-0}" == 1 ]]; then
     export RESULTS_DIR="${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results_simulated}"
 fi
-sim_args() { [[ "${SIMULATE:-0}" == 1 ]] && echo "-simulate"; return 0; }   # extra pir_app flag, or nothing
+# BatchPIR mode (pianopir/constant_work.go, pir_app -pir-batch-mode): PIR_BATCH_MODE=max (default; every run before
+# 2026-12-12), drop (PACMANN's partial batch retrieval) or bound (public bound, abort on overflow). drop / bound add
+# _drop / _bound to the END of every result folder name (BATCH_SFX: bins, pacmann, tree, treeabl); max keeps the old
+# names. run_me.sh runs every mode in BATCH_MODES. The same suffix rule is in queued_dirs (from the job name),
+# check_runs.sh, run_pacmann.slurm, prune_results.sh, clean_caches.sh and plotting/load_results.py.
+export PIR_BATCH_MODE="${PIR_BATCH_MODE:-max}"
+case "$PIR_BATCH_MODE" in
+    max|drop|bound) ;;
+    *) echo "slurm_common.sh: PIR_BATCH_MODE=$PIR_BATCH_MODE, want max, drop or bound" >&2; exit 1 ;;
+esac
+BATCH_SFX=""; [[ "$PIR_BATCH_MODE" == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
+# extra pir_app flags: -simulate (SIMULATE=1) and the BatchPIR mode
+sim_args() { [[ "${SIMULATE:-0}" == 1 ]] && echo "-simulate"; echo "-pir-batch-mode $PIR_BATCH_MODE"; return 0; }
 # tree 1.0 / 1.0 since 2026-11-10: simulated dbpedia tree runs peaked up to 47 GB at a 42 GB (x0.9) estimate, and
 # at x0.5 time (30 min) 31 of 184 timed out, while successful ones took up to 27 min. The tree's hints are small, so
 # simulating saves little of either.
@@ -392,6 +404,7 @@ queued_dirs() {
         if [[ $name == *_sim* ]]; then [[ "${SIMULATE:-0}" == 1 ]] || continue
         else [[ "${SIMULATE:-0}" != 1 ]] || continue; fi
         [[ $task =~ ^[0-9]+$ ]] || task=0
+        local jsfx=""; [[ $name =~ _(drop|bound)(_|$) ]] && jsfx="_${BASH_REMATCH[1]}"   # the job's batch mode
         if [[ $m == pacmann ]]; then   # task i = line i+1 of run_pacmann.slurm --list for the job's grid (g1 if untagged)
             local grid=g1; [[ $name =~ _(g[0-9]+)(_|$) ]] && grid=${BASH_REMATCH[1]}
             if [[ -z "${pg[$grid/$d]+x}" ]]; then
@@ -399,7 +412,7 @@ queued_dirs() {
                                awk -v res="$res" '{ printf "%s/pacmann_%s_k%s_steps%s_neighb%s ", res, $2, $3, $4, $5 }')
             fi
             local -a pl=(${pg[$grid/$d]})
-            if [[ -n "${pl[$task]:-}" ]]; then echo "D	${pl[$task]}	${jid}_$task"; else echo "?	$m	$d	$jid"; fi
+            if [[ -n "${pl[$task]:-}" ]]; then echo "D	${pl[$task]}${jsfx}	${jid}_$task"; else echo "?	$m	$d	$jid"; fi
             continue
         fi
         if [[ -z "${jl[$jid]+x}" ]]; then   # not submitted by this version of run_all.sh: ask sacct how it was submitted
@@ -409,7 +422,7 @@ queued_dirs() {
         fi
         list=${jl[$jid]}; off=${jo[$jid]:-0}
         if [[ -z "$list" || ! -f "$list" ]]; then echo "?	$m	$d	$jid"; continue; fi
-        echo "L	$m	$list	$(( off + task + 1 ))	${jid}_$task"
+        echo "L	$m	$list	$(( off + task + 1 ))	${jid}_$task	$jsfx"
     done | awk -F'\t' -v res="$res" -v tf="${TEXT_FORMAT:-bow}" -v to="${TEXT_ORDER:-3}" \
                 -v ch="${TREE_CUCKOO_HASHES:-}" -v clf="${TREE_CUCKOO_LF:-}" '
     function ttag(d,   h, l) {   # same rule as tree_cuckoo_tag
@@ -428,11 +441,11 @@ queued_dirs() {
             sfx = (f[5] == "text" && (tf != "bow" || to != 3)) ? "_" tf "o" to : ""
             if (f[5] ~ /^vb[0-9]+r[0-9]+i[0-9]+(m[0-9]+)?$/) { v = substr(f[5], 3); m = split(v, a, /[rim]/)
                 sfx = "_vb" a[1] "_vr" a[2] "_ib" a[3] (m > 3 ? "_mt" a[4] : "") }
-            printf "%s/bins%s_%s_k%s_bs%s_dpb%s%s\t%s\n", res, t, f[1], f[2], f[3], f[4], sfx, $5
+            printf "%s/bins%s_%s_k%s_bs%s_dpb%s%s%s\t%s\n", res, t, f[1], f[2], f[3], f[4], sfx, $6, $5
         } else if ($2 == "treeabl")   # tree ablation list: variant in field 9 (tree_ablation_grid.sh treeabl_out_dir)
-            printf "%s/%streeabl_%s_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10\t%s\n", res, ttag(f[1]), f[9], f[1], f[2], f[3], f[4], f[5], f[6], f[7], $5
+            printf "%s/%streeabl_%s_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10%s\t%s\n", res, ttag(f[1]), f[9], f[1], f[2], f[3], f[4], f[5], f[6], f[7], $6, $5
         else
-            printf "%s/%stree_grid_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10\t%s\n", res, ttag(f[1]), f[1], f[2], f[3], f[4], f[5], f[6], f[7], $5
+            printf "%s/%stree_grid_%s_b%s_r%s_s%s_L%s_q%s_c%s_k10%s\t%s\n", res, ttag(f[1]), f[1], f[2], f[3], f[4], f[5], f[6], f[7], $6, $5
     }'
 }
 
@@ -672,7 +685,7 @@ bins_out_dir() {   # dataset k bs dpb vec
         text) t=_text; [[ "${TEXT_FORMAT:-bow}" != bow || "${TEXT_ORDER:-3}" != 3 ]] && sfx="_${TEXT_FORMAT:-bow}o${TEXT_ORDER:-3}" ;;
         vb*)  sfx=$(vec0_sweep_suffix "$5") ;;
     esac
-    echo "${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/bins${t}_$1_k$2_bs$3_dpb$4${sfx}"
+    echo "${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}/bins${t}_$1_k$2_bs$3_dpb$4${sfx}${BATCH_SFX}"
 }
 
 # vec0_sweep_base <dataset> <config key> <vec> <k> <bs> <dpb> <noram> -> "GB minutes", or nothing

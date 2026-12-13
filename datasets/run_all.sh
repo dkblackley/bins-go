@@ -117,6 +117,7 @@ count_of() {   # count_of <env assignment> <script> -> number of array tasks
 # ---- GPU profile for the embed jobs (see header). Prints sbatch args for one embed MODE.
 SFX="${GPU:+_$GPU}"     # job name suffix, so two series are told apart in squeue
 [[ "${SIMULATE:-0}" == 1 ]] && SFX+="_sim"   # simulated jobs: queued_dirs keeps them apart from real ones
+[[ "${PIR_BATCH_MODE:-max}" == max ]] || SFX+="_${PIR_BATCH_MODE}"   # drop / bound: queued_dirs maps them to *_drop / *_bound
 # job_queued <job name> -> id of a pending or running job of ours with exactly that name, nothing if none. The artifact
 # stages (tree-db, tree-abl-db) check it before submitting: their outputs only appear when the build ends, so a second
 # run_me.sh while one is running used to submit another build into the same folders (2026-12-01: two tree-abl-db jobs
@@ -194,7 +195,7 @@ pacmann_todo() {
     local d=$1 i dd k st nb od res="${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}" idx=()
     load_queued
     while read -r i dd k st nb; do
-        od="$res/pacmann_${dd}_k${k}_steps${st}_neighb${nb}"
+        od="$res/pacmann_${dd}_k${k}_steps${st}_neighb${nb}${BATCH_SFX}"
         [[ -z "${FORCE:-}" && -s "$od/metadata.json" ]] && continue
         is_queued pacmann "$dd" "$od" && continue
         idx+=("$i")

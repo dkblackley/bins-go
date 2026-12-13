@@ -35,6 +35,15 @@ source ./slurm_common.sh
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
 DO="${DO_IT:-}"
 PAC_DIR="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}"
+# BatchPIR modes being run (run_me.sh BATCH_MODES; slurm_common.sh PIR_BATCH_MODE): a tree shape's tables are only
+# finished when every one of these modes has the config's results (drop / bound folders end in _drop / _bound)
+MODE_SFXS=(); for m in ${BATCH_MODES:-max}; do [[ $m == max ]] && MODE_SFXS+=("") || MODE_SFXS+=("_$m"); done
+missing_any_mode() {   # missing_any_mode <folder path without the mode suffix> -> true if some mode has no results
+    local x; for x in "${MODE_SFXS[@]}"; do [[ -s "$1$x/metadata.json" ]] || return 0; done; return 1
+}
+queued_any_mode() {    # queued_any_mode <folder name without the mode suffix>
+    local x; for x in "${MODE_SFXS[@]}" _drop _bound ""; do [[ -n "${QNAME[$1$x]:-}" ]] && return 0; done; return 1
+}
 command -v squeue >/dev/null || { echo "   no squeue here, caches not checked"; exit 0; }
 
 # folders queued jobs of this mode will write (compared by folder name) and method|dataset pairs we can't map
@@ -77,7 +86,7 @@ for ddir in cuckoo_cache/*/; do
         name="tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
         key="B${B}_r${r}_s${s}"
         # a queued/running job always keeps it (one submitted before the order changed still reads these tables)
-        if [[ -n "${QNAME[$name]:-}" ]] || [[ -n "$grid_here" && ! -s "$RES/${tag}${name}/metadata.json" ]]; then
+        if queued_any_mode "$name" || { [[ -n "$grid_here" ]] && missing_any_mode "$RES/${tag}${name}"; }; then
             todo[$key]=$(( ${todo[$key]:-0} + 1 ))
         else
             todo[$key]=${todo[$key]:-0}
@@ -90,7 +99,7 @@ for ddir in cuckoo_cache/*/; do
         [[ $v == random* || $v == kmeans* || $v == *centroid ]] && continue
         name="treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
         key="B${B}_r${r}_s${s}"
-        [[ -n "${QNAME[$name]:-}" ]] && todo[$key]=$(( ${todo[$key]:-0} + 1 ))
+        queued_any_mode "$name" && todo[$key]=$(( ${todo[$key]:-0} + 1 ))
     done < <(DATASET="$d" bash tree_ablation_grid.sh --list 2>/dev/null)
     for sdir in "$ddir"*/; do
         sdir=${sdir%/}; shape=$(basename "$sdir")
@@ -121,7 +130,7 @@ for ddir in cuckoo_cache_abl/*/; do
         [[ $v == "$order" || $v == "$order-bm25final" ]] || continue
         name="treeabl_${v}_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
         key="B${B}_r${r}_s${s}"
-        if [[ ! -s "$RES/${tag}${name}/metadata.json" || -n "${QNAME[$name]:-}" ]]; then
+        if missing_any_mode "$RES/${tag}${name}" || queued_any_mode "$name"; then
             todo[$key]=$(( ${todo[$key]:-0} + 1 ))
         else
             todo[$key]=${todo[$key]:-0}
@@ -150,9 +159,9 @@ elif [[ -d "$PAC_DIR" ]]; then
     for f in "$PAC_DIR"/*_neigh*_step*_k*; do
         [[ -e "$f" ]] || continue
         b=$(basename "$f")
-        [[ "$b" =~ ^(.+)_corpus_embed_f32_[0-9]+_[0-9]+_[0-9]+_neigh([0-9]+)_step([0-9]+)_k([0-9]+)(\.ngt|_graph\.npy)$ ]] || continue
-        d=${BASH_REMATCH[1]} m=${BASH_REMATCH[2]} st=${BASH_REMATCH[3]} k=${BASH_REMATCH[4]}
-        if [[ -n "${QNAME["pacmann_${d}_k${k}_steps${st}_neighb${m}"]:-}" ]] ||
+        [[ "$b" =~ ^(.+)_corpus_embed_f32_[0-9]+_[0-9]+_[0-9]+_neigh([0-9]+)_step([0-9]+)_k([0-9]+)(_drop|_bound)?(\.ngt|_graph\.npy)$ ]] || continue
+        d=${BASH_REMATCH[1]} m=${BASH_REMATCH[2]} st=${BASH_REMATCH[3]} k=${BASH_REMATCH[4]} x=${BASH_REMATCH[5]}
+        if [[ -n "${QNAME["pacmann_${d}_k${k}_steps${st}_neighb${m}${x}"]:-}" ]] ||
            { [[ -n "${PACRUN[$d]:-}" ]] && (( now - $(stat -c %Y "$f") < 86400 )); }; then
             p_keep=$((p_keep + 1)); continue
         fi

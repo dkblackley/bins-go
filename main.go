@@ -166,6 +166,9 @@ var datasetDisplayNames = map[string]string{
 	"msmarco-v2-100m": "MSMARCO-v2-100M",
 }
 
+// constantWorkBatchMode is the BatchPIR mode -pir-constant-work picks (see pianopir/constant_work.go).
+const constantWorkBatchMode = pianopir.BatchModeBound
+
 func main() {
 
 	DBSize := flag.Uint("n", 8841823, "Number of items/vectors in DB")
@@ -241,7 +244,8 @@ func main() {
 	blockPerm := flag.String("block-permutation", "", "Path to block permutation JSON (must match this corpus's block count)")
 	disablePIR := flag.Bool("disable-pir", false, "Load precomputed tree artifacts but use direct row access (diagnostic only)")
 	strictPIR := flag.Bool("strict-pir", true, "Verify tree PIR responses against the local plaintext database (diagnostic)")
-	pirConstantWork := flag.Bool("pir-constant-work", false, "Use public fixed BatchPIR padding and dummy work for cache hits (tree)")
+	pirConstantWork := flag.Bool("pir-constant-work", false, "Old name for -pir-batch-mode "+constantWorkBatchMode+" (used when -pir-batch-mode is not given)")
+	pirBatchMode := flag.String("pir-batch-mode", "", "BatchPIR partition sizing, pianopir/constant_work.go: max (default: observed max load; not a public schedule), drop (PACMANN: public cap n/P, extra rows dropped) or bound (public bound, abort on overflow)")
 	pirThreads := flag.Int("pir-threads", 15, "Maximum number of BatchPIR partitions processed concurrently (tree)")
 	cuckooLoadFactor := flag.Float64("cuckoo-load-factor", 0.4, "Cuckoo table load factor (must be below 0.5 for two hashes)")
 	// client-storage knobs (tree, pir-old). Defaults reproduce the original runs.
@@ -292,6 +296,19 @@ func main() {
 			logrus.Warnf("-noram: only the bins keep their PIR DB on disk; for -t %s just the .npy embeddings are mmap'd", *searchType)
 		}
 	}
+	switch {
+	case *pirBatchMode != "":
+		pianopir.BatchMode = *pirBatchMode
+	case *pirConstantWork:
+		pianopir.BatchMode = constantWorkBatchMode
+	}
+	switch pianopir.BatchMode {
+	case pianopir.BatchModeMax, pianopir.BatchModeBound, pianopir.BatchModeDrop:
+	default:
+		logrus.Fatalf("-pir-batch-mode %q: want max, bound or drop", pianopir.BatchMode)
+	}
+	*pirConstantWork = pianopir.ConstantWork() // the tree sets pir-old's copy from BinsConf
+	pirold.BatchDrop = pianopir.BatchMode == pianopir.BatchModeDrop
 	pianopir.DownloadIfCheaper = *pirDownloadSmall // bins; the tree sets pir-old's copy from BinsConf
 	if *simulate {
 		switch *searchType {

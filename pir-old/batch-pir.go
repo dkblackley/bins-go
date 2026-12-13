@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,9 +28,21 @@ type SimpleBatchPianoPIRConfig struct {
 	ThreadNum       uint64
 	FailureProbLog2 uint64
 	ConstantWork    bool // use public fixed partition padding and cache-hit dummies
+	NoDrop          bool // BatchDrop is ignored (SetNoDrop)
 }
 
 const constantWorkOccupancyFailureBits = uint64(16)
+
+// BatchDrop switches constant-work mode from the public bound (abort on overflow) to PACMANN's partial batch
+// retrieval (github.com/wuwuz/Pacmann pianopir/batch-pir.go): each partition gets a public cap of
+// max(len(idx)/PartitionNum, 1) queries, rows past it are never sent and come back as an all-zero row. Only
+// applies when SetConstantWork(true) and not while SetNoDrop(true) (the startup verification). main.go sets it
+// from -pir-batch-mode drop, mirroring pianopir.BatchMode.
+var BatchDrop = false
+
+// DroppedLookups / RequestedLookups count, over the whole process, the rows Query was asked for and the rows
+// BatchDrop left out (tree_main.go writes them to metadata.json).
+var DroppedLookups, RequestedLookups atomic.Uint64
 
 type constantWorkCapKey struct {
 	queryCount   int
@@ -198,6 +211,9 @@ func (p *SimpleBatchPianoPIR) SetConstantWork(enabled bool) {
 		subPIR.SetConstantWork(enabled)
 	}
 }
+
+// SetNoDrop turns BatchDrop off for this PIR while enabled (the tree's startup verification must see every row).
+func (p *SimpleBatchPianoPIR) SetNoDrop(enabled bool) { p.config.NoDrop = enabled }
 
 // SetThreadNum controls partition-level parallelism for preprocessing and
 // online queries. Each partition owns an independent PianoPIR instance, so
@@ -412,7 +428,7 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 		}
 	}
 	queryNumToMake := observedMaxOccupancy
-	if p.config.ConstantWork {
+	if p.config.ConstantWork && !(BatchDrop && !p.config.NoDrop) {
 		queryNumToMake = constantWorkPartitionQueries(
 			len(idx), p.config.PartitionNum, constantWorkOccupancyFailureBits,
 		)
@@ -423,6 +439,11 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 			)
 		}
 	}
+	drop := p.config.ConstantWork && BatchDrop && !p.config.NoDrop
+	if drop {
+		queryNumToMake = max(len(idx)/int(p.config.PartitionNum), 1)
+	}
+	RequestedLookups.Add(uint64(len(idx)))
 	if uint64(queryNumToMake) >= p.subPIR[0].client.MaxQueryNum-2 {
 		return nil, fmt.Errorf(
 			"BatchPIR request needs %d queries in one partition; maximum is %d",
@@ -512,6 +533,9 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	for i := 0; i < len(idx); i++ {
 		if response, ok := responses[idx[i]]; ok {
 			ret[i] = response
+		} else if drop { // left out by the partition cap: an all-zero row, as PACMANN returns
+			ret[i] = make([]uint64, p.config.DBEntrySize)
+			DroppedLookups.Add(1)
 		} else {
 			return nil, fmt.Errorf("BatchPIR produced no response for database row %d", idx[i])
 		}
