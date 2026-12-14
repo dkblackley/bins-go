@@ -78,3 +78,8 @@ cuckoo_cache_abl/
 
 # Nextcloud sync conflicts
 *conflicted copy*
+
+# LaTeX paper folder
+plotting/PILLAR/
+plotting/_backup/
+

@@ -43,6 +43,7 @@ if __name__ == '__main__':
     # extras), and the current grid only (plotting/current_grid.txt) for everything else; ONLY_CURRENT_GRID=0 makes
     # the two the same
     g.INCLUDE_TEXT_BINS = False
+    g.INCLUDE_PREPROC = True
     all_data = load_results.load_results(g.RESULTS_DIR, only_grid=False)
     nested_data = load_results.current_grid_only(all_data) if g.ONLY_CURRENT_GRID else all_data
 
@@ -51,20 +52,20 @@ if __name__ == '__main__':
     # This is the one for the main results.
 
     # ============================================== MAIN PAPER ==============================================
-    plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
+    # plot_pareto_single.make_plots(nested_data, datasets=['msmarco'])
     # SERVER_TIME_IN_WAN = True   # WAN latency = network + the real server computation, for this plot only (every other
     # plot_pareto_vs_latency.make_plots(load_results.with_server_time(nested_data) if SERVER_TIME_IN_WAN else nested_data)
-    # plot_pareto_sweep.make_plots(all_data, score='mrr')
+    plot_pareto_sweep.make_plots(all_data, score='mrr')
     # plot_fixed_dbsize_bars.make_plots(all_data)             # WAN vs database size (V1 8.8M, V2 25M / 50M) at 75% of
 
     # ================================================ APPENDIX ==============================================
 
-    # plot_fixed_storage.make_plots(nested_data)
-    # plot_bins_ablation_grid.make_plots(nested_data)  # bins: WAN, LAN, compute, comm vs bs and vs dpb
+    plot_fixed_storage.make_plots(nested_data)
+    # plot_bins_ablation_grid.make_plots(nested_data)  # bins: WAN, LAN, compute, comm vs bs and vs dpb (old Nov ablation grid)
     # plot_bins_ablation_split.make_plots(nested_data)  # bins: storage, preproc, quality, a dataset each
-    # plot_bins_vec_db.make_plots(nested_data)         # bins: the embedding DB, quality and cost
+    # plot_bins_vec_db.make_plots(nested_data)         # bins: the embedding DB, quality and cost (old Nov ablation grid)
     # plot_bins_ablation_stacked.plot_bins_ablation_stacked(nested_data)
-    # plot_dataset_costs.make_plots(nested_data)   # per dataset: MRR/Recall vs WAN, LAN, client storage -> figures/dataset_costs_<dataset>.pdf
+    plot_dataset_costs.make_plots(nested_data)   # per dataset: MRR/Recall vs WAN, LAN, client storage -> figures/dataset_costs_<dataset>.pdf
     # plot_fixed_mrr.make_plots(all_data)
     # plot_fixed_recall.make_plots(all_data)
     # plot_fixed_fraction.make_plots(all_data)

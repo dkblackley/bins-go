@@ -58,6 +58,11 @@ PAIRS = [               # (x key, y key): one figure each, run keys from load_re
 ]
 X_KEY, Y_KEY = PAIRS[0]  # the pair used when one isn't passed
 K = pv.K
+SERVER_TIME_IN_WAN = True
+    #pv.SERVER_TIME_IN_WAN)   # True: WAN latency = network + the real server computation
+                        # (load_results.with_server_time, on a copy, so other plots stay network-only), as the
+                        # comparison figure draws it; runs with no real server time are dropped. False:
+                        # network only. Applied in make_plots, so it holds from main.py too
 # Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS, pv.SHOW_TIPTOE, pv.SHOW_COEUS
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
@@ -689,6 +694,8 @@ def plot_pareto_single(nested_data, dataset=DATASET, x_key=None, y_key=None):
 
 def make_plots(nested_data, datasets=None, pairs=None):
     """One figure per dataset (default DATASETS) per (x, y) pair (default PAIRS)."""
+    if SERVER_TIME_IN_WAN:   # a no-op on data that already has it
+        nested_data = load_results.with_server_time(nested_data)
     return [plot_pareto_single(nested_data, d, x, y)
             for d in (datasets or DATASETS) for x, y in (pairs or PAIRS)]
 

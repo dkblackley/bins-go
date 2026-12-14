@@ -87,42 +87,42 @@ AXES = {
     # ('msmarco', 'mrr'):               dict(lim=(0, 0.35)),
     # On a log axis a lower end of None (or 0) is fitted to the data; ticks still split the range in 4.
 
-    ('fever', 'mrr'):               dict(lim=(0, 0.85)),
-    ('fever', 'recall'):            dict(lim=(0, 0.9)),
-    ('fever', 'wan_time'):          dict(lim=(0.05, 7), ticks=[0.1, 1, 5]),   # seconds, log
-    ('fever', 'lan_time'):          dict(lim=(0.007, 2.5)),   # seconds, log
-    ('fever', 'client_storage_mb'): dict(lim=(0, 4 * 1024)),    # MB: 3 GB
+    ('fever', 'mrr'):               dict(lim=(0, 0.85), ticks=[0, 0.2, 0.4, 0.6, 0.8]),
+    ('fever', 'recall'):            dict(lim=(0, 0.95), ticks=[0, 0.3, 0.6, 0.9]),
+    ('fever', 'wan_time'):          dict(lim=(0.045, 16), ticks=[0.1, 1, 10]),   # seconds, log (data: 60ms-12.8s)
+    ('fever', 'lan_time'):          dict(lim=(0.006, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 8.2ms-5.0s)
+    ('fever', 'client_storage_mb'): dict(lim=(0, 4 * 1024), ticks=[0, 1024, 2 * 1024, 3 * 1024, 4 * 1024]),
 
     # Set lim=None on any line to go back to fitting the data.
-    ('msmarco', 'mrr'):               dict(lim=(0, 0.35)),
-    ('msmarco', 'recall'):            dict(lim=(0, 0.62)),
-    ('msmarco', 'wan_time'):          dict(lim=(0.05, 7), ticks=[0.1, 1, 5]),   # seconds, log
-    ('msmarco', 'lan_time'):          dict(lim=(0.007, 2.5)),   # seconds, log
-    ('msmarco', 'client_storage_mb'): dict(lim=(0, 6 * 1024)),    # MB
+    ('msmarco', 'mrr'):               dict(lim=(0, 0.35), ticks=[0, 0.1, 0.2, 0.3]),
+    ('msmarco', 'recall'):            dict(lim=(0, 0.6),  ticks=[0, 0.2, 0.4, 0.6]),
+    ('msmarco', 'wan_time'):          dict(lim=(0.045, 20), ticks=[0.1, 1, 10]),   # seconds, log (data: 58ms-15.6s)
+    ('msmarco', 'lan_time'):          dict(lim=(0.006, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 7.6ms-6.0s)
+    ('msmarco', 'client_storage_mb'): dict(lim=(0, 6.5 * 1024), ticks=[0, 2 * 1024, 4 * 1024, 6 * 1024]),
 
-    ('scifact', 'mrr'):               dict(lim=(0, 0.75)),
-    ('scifact', 'recall'):            dict(lim=(0, 0.9)),
-    ('scifact', 'wan_time'):          dict(lim=(0, 0.45), log=False, ticks=4),   # seconds (only ~8x range: linear)
-    ('scifact', 'lan_time'):          dict(lim=(0, 0.075), log=False, ticks=4),   # seconds
-    ('scifact', 'client_storage_mb'): dict(lim=(0, 0.11 * 1024)),    # MB
+    ('scifact', 'mrr'):               dict(lim=(0, 0.75), ticks=[0, 0.25, 0.5, 0.75]),
+    ('scifact', 'recall'):            dict(lim=(0, 0.9),  ticks=[0, 0.3, 0.6, 0.9]),
+    ('scifact', 'wan_time'):          dict(lim=(0.045, 2.8), log=True, ticks=[0.1, 0.5, 2]),   # seconds, log (42x range: 54ms-2.25s)
+    ('scifact', 'lan_time'):          dict(lim=(0.005, 1.0), log=True, ticks=[0.01, 0.1, 1]),  # seconds, log (106x range: 6.4ms-0.68s)
+    ('scifact', 'client_storage_mb'): dict(lim=(0, 200), ticks=[0, 60, 120, 180]),             # MB (all PACMANN + Tree <= 186 MB + frontier <= 103 MB)
 
-    ('nq', 'mrr'):                    dict(lim=(0, 0.55)),
-    ('nq', 'recall'):                 dict(lim=(0, 0.78)),
-    ('nq', 'wan_time'):               dict(lim=(0.05, 8), ticks=[0.1, 1, 5]),   # seconds, log
-    ('nq', 'lan_time'):               dict(lim=(0.007, 2.5)),   # seconds, log
-    ('nq', 'client_storage_mb'):      dict(lim=(0, 1.0 * 1024)),    # MB
+    ('nq', 'mrr'):                    dict(lim=(0, 0.52), ticks=[0, 0.15, 0.3, 0.45]),
+    ('nq', 'recall'):                 dict(lim=(0, 0.8),  ticks=[0, 0.2, 0.4, 0.6, 0.8]),
+    ('nq', 'wan_time'):               dict(lim=(0.045, 14), ticks=[0.1, 1, 10]),   # seconds, log (data: 59ms-10.5s)
+    ('nq', 'lan_time'):               dict(lim=(0.006, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 8.0ms-4.0s)
+    ('nq', 'client_storage_mb'):      dict(lim=(0, 4.2 * 1024), ticks=[0, 1024, 2 * 1024, 3 * 1024, 4 * 1024]),
 
-    ('msmarco-v2-25m', 'mrr'):               dict(lim=(0, 0.3)),
-    ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.45)),
-    ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0.07, 14)),   # seconds, log
-    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0.012, 6)),   # seconds, log
-    ('msmarco-v2-25m', 'client_storage_mb'): dict(lim=(0, 10 * 1024)),    # MB
+    ('msmarco-v2-25m', 'mrr'):               dict(lim=(0, 0.3),  ticks=[0, 0.1, 0.2, 0.3]),
+    ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.45), ticks=[0, 0.15, 0.3, 0.45]),
+    ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0.06, 20), ticks=[0.1, 1, 10]),   # seconds, log (data: 78ms-15.4s)
+    ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0.01, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 14ms-6.0s)
+    ('msmarco-v2-25m', 'client_storage_mb'): dict(lim=(0, 12 * 1024), ticks=[0, 4 * 1024, 8 * 1024, 12 * 1024]),
 
-    ('msmarco-v2-50m', 'mrr'):               dict(lim=(0, 0.21)),
-    ('msmarco-v2-50m', 'recall'):            dict(lim=(0, 0.35)),
-    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0.07, 20)),   # seconds, log
-    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0.012, 8)),   # seconds, log
-    ('msmarco-v2-50m', 'client_storage_mb'): dict(lim=(0, 14 * 1024)),    # MB
+    ('msmarco-v2-50m', 'mrr'):               dict(lim=(0, 0.21), ticks=[0, 0.05, 0.1, 0.15, 0.2]),
+    ('msmarco-v2-50m', 'recall'):            dict(lim=(0, 0.36), ticks=[0, 0.1, 0.2, 0.3]),
+    ('msmarco-v2-50m', 'wan_time'):          dict(lim=(0.06, 30), ticks=[0.1, 1, 10]),   # seconds, log (data: 78ms-22.6s)
+    ('msmarco-v2-50m', 'lan_time'):          dict(lim=(0.01, 12), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 14ms-8.8s)
+    ('msmarco-v2-50m', 'client_storage_mb'): dict(lim=(0, 18 * 1024), ticks=[0, 6 * 1024, 12 * 1024, 18 * 1024]),
 }
 
 AXIS_FALLBACK = dict(label=None, lim=None, log=False, fmt='plain', base=None, ticks=4)
@@ -174,11 +174,11 @@ WSPACE = 0.01             # constrained-layout gaps (figure fractions)
 HSPACE = 0.02
 
 SUPTITLE = 'PPRAG {dataset} Comparison'    # '{dataset}' -> g.DATASET_LABELS name; None for no title
-SUPTITLE_SIZE = 16
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE
 
 X_LABEL_SIZE = g.FONT_SIZE
 Y_LABEL_SIZE = g.FONT_SIZE
-TICK_SIZE = 8
+TICK_SIZE = g.TICK_SIZE
 X_LABEL_EVERY_ROW = False # False: only the bottom row gets x labels (the column shares its x key)
 Y_LABEL_EVERY_COL = False # False: only the left column gets y labels
 HIDE_INNER_TICKLABELS = False   # with shared limits, also drop the inner panels' tick numbers
@@ -191,8 +191,8 @@ GRID = True
 LEGEND = True
 LEGEND_ROWS = None        # None = g.METHOD_LEGEND_ROWS with the frontier added to the last row;
                           # otherwise e.g. [['bins', 'tree', 'pacmann', 'frontier']]
-LEGEND_MARKER_SIZE = 6
-LEGEND_STYLE = dict(handlelength=0.8, fontsize=12)
+LEGEND_MARKER_SIZE = 4.5
+LEGEND_STYLE = dict(handlelength=1.0, fontsize=g.LEGEND_SIZE + 0.5, columnspacing=0.8)
 
 FIG_NAME = 'dataset_costs_{dataset}'   # figures/<this>.pdf
 

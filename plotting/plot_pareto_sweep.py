@@ -84,7 +84,7 @@ WINDOW_BY_DATASET = {'msmarco': 0.015, 'fever': 0.025}   # per dataset, in place
                              # sides) or (below, above). Tightest values where bins/tree win every target with unbroken lines
 AGG = 'min'                 # 'mean', 'median', 'gmean' (geometric mean, kinder to one slow outlier) or 'min'
                              # (the fastest config, like plot_fixed_mrr.py)
-CANDIDATES = 'all'      # 'at_least': the lowest WAN of every config scoring >= T (window and AGG ignored): the
+CANDIDATES = 'at_least'      # 'at_least': the lowest WAN of every config scoring >= T (window and AGG ignored): the
                              #   cheapest way to reach T, i.e. the Pareto frontier read off at T. It never goes down as T
                              #   goes up and doesn't depend on how many slow configs the grid happens to put near T.
                              # 'all': AGG over every config within the window round T (jumps around wherever the grid is
@@ -105,7 +105,7 @@ DENSE_LABEL_SIZE = g.TICK_SIZE
 # ======================================================================
 
 X_PAD = 0.4                  # x margin either side of the first / last target, in units of STEP
-X_AT = 'actual'              # where each point is drawn: 'target' = exactly on its T (the methods line up at each T);
+X_AT = 'target'              # where each point is drawn: 'target' = exactly on its T (the methods line up at each T);
                              # 'actual' = at its own score (the picked config's MRR@10, or the group's mean with AGG
                              # 'mean'). With 'actual', LINE_ACROSS_GAPS = True joins a method's points in x order
 X_CATEGORICAL = False
@@ -115,23 +115,26 @@ X_LABEL_EVERY = 2            # only every n-th target gets a tick label (1 = all
 # Exact x ticks (and gridlines) per dataset, in place of the targets. The axis runs from the first tick to the last
 # (only widened, with a warning, if a point falls outside them). A dataset not listed keeps the target ticks above.
 X_TICKS = {
-    'msmarco': [0.0, 0.06, 0.12, 0.18, 0.24, 0.30],
-    'fever':   [0.0, 0.16, 0.32, 0.48, 0.64, 0.80],
+    'msmarco': [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30],
+    'fever':   [0.0, 0.15, 0.30, 0.45, 0.60, 0.75],
 }
 X_TICK_FMT = '{:.2f}'        # X_TICKS labels (and the target ticks)
 X_TICK_TRIM = True           # drop trailing zeros from those labels: 0.60 -> 0.6, 0.00 -> 0
 X_TICKS_PAD = 0.0            # extra room left of the first tick, in units of STEP (0 = the axis starts on it)
+X_TICKS_PAD_RIGHT = 0.5      # extra room right of the last tick, in units of STEP (0 = the axis ends on it)
 
-# time ticks: under 100 ms in ms (51ms), from 100 ms up in seconds at 2 dp (123 ms -> 0.12s); fmt='time' = the old ms/s labels
-TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=1)   # under 100 ms in whole ms (10ms), from 100 ms up in s at 1 dp (0.4s)
+# time ticks: clean trimmed seconds from 100 ms up (0.1s, 1s, 10s), ms below (50ms)
+TIME_FMT = lambda v, _p=None: ('0' if not v else f'{v:g}s' if abs(v) >= 0.1 - 1e-12 else f'{v * 1000:g}ms')
 
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=True),
-    'lan_time':          dict(label='LAN Latency', fmt=TIME_FMT, log=True),
-    'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
-    'client_storage_mb': dict(label='Client Storage', fmt='bytes', base='MB', log=True),
-    'mrr':               dict(fmt='plain', lim=(0, None)),
-    'recall':            dict(fmt='plain', lim=(0, None)),
+    'wan_time':             dict(label='WAN Latency', fmt=TIME_FMT, log=True),
+    ('msmarco', 'wan_time'): dict(lim=(0.045, 14), ticks=[0.1, 1, 10]),
+    ('fever', 'wan_time'):   dict(lim=(0.08, 11), ticks=[0.1, 1, 10]),
+    'lan_time':             dict(label='LAN Latency', fmt=TIME_FMT, log=True),
+    'comm_kb':              dict(label='Data Sent', fmt='bytes', base='KB', log=True),
+    'client_storage_mb':    dict(label='Client Storage', fmt='bytes', base='MB', log=True),
+    'mrr':                  dict(fmt='plain', lim=(0, None)),
+    'recall':               dict(fmt='plain', lim=(0, None)),
 }
 Y_TICKS = 5                  # y ticks per panel, bottom one at the lowest value drawn, top one at the highest
 Y_TICK_DP = 1                # the bottom / top tick sit on values with this many decimals (seconds) from 100 ms up,
@@ -186,7 +189,7 @@ STACK_ORDER = None
 FIGURE_GROUPS = [['msmarco', 'fever']]   # one PDF per group; None = one PDF with every dataset
 PER_DATASET = False
 N_COLS = 2
-PANEL_SIZE = g.FIG_SIZE      # (width, height) in inches of each panel's PLOT AREA (inside the spines); tick labels,
+PANEL_SIZE = (1.5, 0.85)     # (width, height) in inches of each panel's PLOT AREA (inside the spines); tick labels,
                              # axis labels, titles and the legend are added around it, so the PDF is bigger
 PANEL_IS_PLOT_AREA = True    # False: PANEL_SIZE is the whole figure cell instead (labels squeezed into it)
 WSPACE = 0.01
@@ -197,18 +200,18 @@ TITLE_SIZE = g.FONT_SIZE
 TITLE_WEIGHT = 'bold'        # dataset names over the panels
 SUPTITLE_TEMPLATE = 'PPRAG Latency at Fixed {score}'   # {score} = MRR@10 / Recall@10; None for none
 SUPTITLE_ON = None           # None = every figure
-SUPTITLE_SIZE = g.SUP_TITLE_SIZE + 2
-SUPTITLE_OFFSET = 0
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE
+SUPTITLE_OFFSET = 2
 
 X_LABEL_SIZE = g.FONT_SIZE
 X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
-X_LABEL_SHARED_SIZE = g.FONT_SIZE + 2   # font size of that shared label
+X_LABEL_SHARED_SIZE = g.FONT_SIZE + 1   # font size of that shared label
 X_LABEL_SHARED_OFFSET = 0   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
-Y_LABEL_SIZE = g.FONT_SIZE + 1
+Y_LABEL_SIZE = g.FONT_SIZE
 TICK_SIZE = g.TICK_SIZE
 X_LABEL_EVERY_ROW = False
 Y_LABEL_EVERY_COL = False
-Y_LABEL_Y = 0.5
+Y_LABEL_Y = 0.45
 ALIGN_LABELS = True
 SHOW_ARROWS = True
 LOG_SUFFIX = ' (log)'
@@ -216,9 +219,9 @@ GRID = True
 
 LEGEND = True
 LEGEND_ON = None             # None = under every figure
-LEGEND_ROWS = [METHODS]       # one legend line with every method; None = g.METHOD_LEGEND_ROWS (Bin/Tree, then baselines)
+LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'tiptoe', 'coeus']]   # two balanced rows that fit inside the figure width
 LEGEND_MARKER_SIZE = g.MARKER_SIZE
-LEGEND_STYLE = dict(fontsize=g.LEGEND_SIZE)   # on top of g.LEGEND_STYLE and g.METHOD_LEGEND_STYLE
+LEGEND_STYLE = dict(fontsize=g.LEGEND_SIZE, columnspacing=0.8)   # on top of g.LEGEND_STYLE and g.METHOD_LEGEND_STYLE
 
 FIG_NAME = 'pareto_sweep_{score}'   # {score} = mrr / recall
 
@@ -454,7 +457,7 @@ def decorate_panel(ax, dataset, y_key):
     if ticks:   # exactly first tick to last tick (unless a point sits outside them)
         step = STEP_BY_DATASET.get(dataset, STEP)
         xs = [x for ln in ax.get_lines() for x in ln.get_xdata() if x == x]
-        left, right = ticks[0] - X_TICKS_PAD * step, ticks[-1]
+        left, right = ticks[0] - X_TICKS_PAD * step, ticks[-1] + X_TICKS_PAD_RIGHT * step
         if xs and (min(xs) < left or max(xs) > right):
             pu.warn_once('plot_pareto_sweep: %s has points at %.3f-%.3f, outside X_TICKS %s; axis widened',
                          dataset, min(xs), max(xs), ticks)

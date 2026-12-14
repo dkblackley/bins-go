@@ -85,16 +85,21 @@ def x_tick(v):
     return f'{v:g}'
 
 
-# time ticks: under 100 ms in ms (51ms), from 100 ms up in seconds at 2 dp (123 ms -> 0.12s); fmt='time' = the old ms/s labels
-TIME_FMT = fixed_sweep.time_fmt(s_from=0.1, dp=2)
+# time ticks: clean trimmed seconds from 100 ms up (0, 0.4s, 1s, 2s), ms below
+TIME_FMT = lambda v, _p=None: ('0' if not v else f'{v:g}s' if abs(v) >= 0.1 - 1e-12 else f'{v * 1000:g}ms')
 
 AXES = {
-    'wan_time':          dict(label='WAN Latency', fmt=TIME_FMT, log=False),
-    'lan_time':          dict(label='LAN Latency', fmt=TIME_FMT, log=True),
-    'comm_kb':           dict(label='Data Sent', fmt='bytes', base='KB', log=True),
-    'mrr':               dict(fmt='%.2f'),   # tick labels at 3 dp, all the same width (no `lim`: Y_TICKS snaps them)
-    'recall':            dict(fmt='%.2f'),
-    # ('msmarco', 'mrr'): dict(lim=(0, 0.2)),
+    'wan_time':                        dict(label='WAN Latency', fmt=TIME_FMT, log=False),
+    ('msmarco', 'wan_time'):           dict(lim=(0, 1.25), ticks=[0, 0.4, 0.8, 1.2]),
+    ('msmarco-v2-25m', 'wan_time'):    dict(lim=(0, 1.25), ticks=[0, 0.4, 0.8, 1.2]),
+    ('msmarco-v2-50m', 'wan_time'):    dict(lim=(0, 2.2),  ticks=[0, 0.5, 1.0, 1.5, 2.0]),
+    'lan_time':                        dict(label='LAN Latency', fmt=TIME_FMT, log=True),
+    'comm_kb':                         dict(label='Data Sent', fmt='bytes', base='KB', log=True),
+    'mrr':                             dict(fmt='plain'),
+    ('msmarco', 'mrr'):                dict(lim=(0, 0.105), ticks=[0, 0.02, 0.04, 0.06, 0.08, 0.10]),
+    ('msmarco-v2-25m', 'mrr'):         dict(lim=(0, 0.04),  ticks=[0, 0.01, 0.02, 0.03, 0.04]),
+    ('msmarco-v2-50m', 'mrr'):         dict(lim=(0, 0.06),  ticks=[0, 0.02, 0.04, 0.06]),
+    'recall':                          dict(fmt='plain'),
 }
 Y_TICKS = 4          # y gridlines per panel: the bottom one on the lowest point, the top one on the highest, evenly
                     # spaced between (log-even on a log axis); None = the old automatic limits and ticks
@@ -154,20 +159,21 @@ HSPACE = 0.02
 PANEL_TITLE = '{dataset}'
 # {dataset} in the panel titles of this script only (a dataset not listed gets g.DATASET_LABELS)
 PANEL_LABELS = {'msmarco': 'V1 (8.8M)', 'msmarco-v2-25m': 'V2 (25M)', 'msmarco-v2-50m': 'V2 (50M)'}
-TITLE_SIZE = g.FONT_SIZE - 1
+TITLE_SIZE = g.FONT_SIZE + 1
+TITLE_WEIGHT = 'bold'
 SUPTITLE = '{ylabel} on MS MARCO at Fixed Client Storage'   # {ylabel}: the row's y label (SPLIT_ROWS)
 SUPTITLE_YLABEL = {'wan_time': 'Latency'}   # {ylabel} in the suptitle only; the y axis keeps 'WAN Latency'
-SUPTITLE_SIZE = 14
-SUPTITLE_OFFSET = 0 # points of white space between the suptitle and the panels (room for the tall y label)
+SUPTITLE_SIZE = g.SUP_TITLE_SIZE
+SUPTITLE_OFFSET = 2 # points of white space between the suptitle and the panels (room for the tall y label)
 
 X_LABEL_SIZE = g.FONT_SIZE
 X_LABEL_SHARED = True    # True: one X_LABEL centred under all the panels; False: one under each panel
-X_LABEL_SHARED_SIZE = 14 # font size of that shared label (the per-panel one is X_LABEL_SIZE = 12)
-X_LABEL_SHARED_OFFSET = 8   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
-Y_LABEL_SIZE = g.FONT_SIZE
-Y_LABEL_Y = 0.4          # y-label centre in axes fractions: 0.5 = middle, lower moves it down;
+X_LABEL_SHARED_SIZE = g.FONT_SIZE + 2 # font size of that shared label
+X_LABEL_SHARED_OFFSET = 2   # points to move the shared label up (> 0, towards the panels) or down (< 0); 0 = layout default
+Y_LABEL_SIZE = g.FONT_SIZE + 1
+Y_LABEL_Y = 0.45         # y-label centre in axes fractions: 0.5 = middle, lower moves it down;
                          # or one per row, e.g. {'wan_time': 0.4, 'mrr': 0.45} (a row not listed gets 0.5)
-TICK_SIZE = 10
+TICK_SIZE = g.TICK_SIZE
 X_LABEL_EVERY_ROW = False
 Y_LABEL_EVERY_COL = False
 ALIGN_LABELS = True
@@ -178,8 +184,8 @@ GRID = True
 LEGEND = True
 LEGEND_ON = None             # None = under every figure; else only figures holding one of these datasets
 LEGEND_ROWS = [['bins', 'pacmann']]
-LEGEND_MARKER_SIZE = 6
-LEGEND_STYLE = dict(handlelength=1.5, fontsize=12)
+LEGEND_MARKER_SIZE = 4.5
+LEGEND_STYLE = dict(handlelength=1.2, fontsize=g.LEGEND_SIZE + 1, columnspacing=1.0)
 
 FIG_NAME = 'fixed_storage_sweep'
 TABLE_TITLE = lambda: (('best MRR@10 (MRR row) / lowest WAN (WAN row)' if PICK_BY_ROW else 'lowest WAN') +
