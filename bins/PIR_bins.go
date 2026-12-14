@@ -124,7 +124,7 @@ func (v VecBins) searchBins(QID string, indices []uint64) (globals.Decodable, er
 	}
 
 	docIdx := v.collectDocIdx(idResults)
-	if len(docIdx) == 0 {
+	if len(docIdx) == 0 && !pianopir.ConstantWork() {
 		logrus.Errorf("Empty response ")
 		// os.Exit(1)
 		// return DBentry{nil}, nil
@@ -141,6 +141,33 @@ func (v VecBins) searchBins(QID string, indices []uint64) (globals.Decodable, er
 	v.stats.candidates.Add(int64(len(docIdx)))
 	v.stats.queries.Add(1)
 	retrieved := make([]uint64, 0, len(docIdx))
+	if pianopir.ConstantWork() {
+		// Partition-aware greedy packing across the fixed public rounds: the client already has the full
+		// priority-ordered candidate list (docIdx) and knows each row's public partition (PartitionOf).
+		// Packing up to PartitionCap(batch) real docs per partition per round and deferring overflows to the
+		// next round keeps the server's view identical (exact public batch per round, padded with DummyRow)
+		// while eliminating wasted empty slots and slashing top-ranked drops.
+		capPerPart := v.vecPIR.PartitionCap(batch)
+		remaining := docIdx
+		for it := 0; it < v.maxQueryTerms; it++ {
+			roundDocs, nextRem := packStage2Round(remaining, batch, capPerPart, v.vecPIR)
+			remaining = nextRem
+			realCount := len(roundDocs)
+			for len(roundDocs) < batch {
+				roundDocs = append(roundDocs, pianopir.DummyRow)
+			}
+			vecResults, err := v.vecPIR.Query(roundDocs)
+			if err != nil {
+				return DBentry{retrieved}, err
+			}
+			for k := 0; k < realCount; k++ {
+				if len(vecResults[k]) > 1 { // 1-word response means the lookup was dropped
+					retrieved = append(retrieved, v.corpusIdx(roundDocs[k]))
+				}
+			}
+		}
+		return DBentry{retrieved}, nil
+	}
 	// Always MaxQueryTerms batches of exactly T, whatever the real term count
 	for it := 0; it < v.maxQueryTerms; it++ {
 		start := min(it*batch, len(docIdx))
@@ -163,6 +190,31 @@ func (v VecBins) searchBins(QID string, indices []uint64) (globals.Decodable, er
 	}
 
 	return DBentry{retrieved}, nil
+}
+
+// packStage2Round greedily picks up to batch candidates from remaining (in priority order) such that at most
+// capPerPart fall into any one partition of pir, deferring overflowed high-priority candidates to nextRem.
+func packStage2Round(remaining []uint64, batch, capPerPart int, pir *pianopir.SimpleBatchPianoPIR) (roundDocs, nextRem []uint64) {
+	roundDocs = make([]uint64, 0, min(len(remaining), batch))
+	if capPerPart <= 0 || pir == nil || pir.Downloaded() {
+		n := min(len(remaining), batch)
+		return append(roundDocs, remaining[:n]...), remaining[n:]
+	}
+	partNum := int(pir.Config().PartitionNum)
+	used := make([]int, partNum)
+	nextRem = make([]uint64, 0, max(len(remaining)-batch, 0))
+	for _, doc := range remaining {
+		if len(roundDocs) < batch {
+			part := int(pir.PartitionOf(doc))
+			if part < partNum && used[part] < capPerPart {
+				used[part]++
+				roundDocs = append(roundDocs, doc)
+				continue
+			}
+		}
+		nextRem = append(nextRem, doc)
+	}
+	return roundDocs, nextRem
 }
 
 // corpusIdx turns an embedding-DB row into the corpus index of its doc.
@@ -243,7 +295,7 @@ func collectDocIdx(results [][]uint64, T int, roundRobin bool) []uint64 {
 }
 
 func (v VecBins) MakeIndices(QID string) []uint64 {
-	return queryBinIndices(v.Queries[QID].Text, v.config.DChoice, v.N, v.config.MaxTerms)
+	return queryBinIndicesBalanced(v.Queries[QID].Text, v.config.DChoice, v.N, v.config.MaxTerms, v.idPIR)
 }
 
 // MakeVecDb Takes in args from command line and then outputs a 'VecBins' object that implements the functions required for

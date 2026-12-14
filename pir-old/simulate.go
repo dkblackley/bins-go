@@ -46,8 +46,7 @@ func (c *PianoPIRClient) simQuery(idx uint64, server *PianoPIRServer, realQuery 
 	}
 
 	server.simPrivateQuery()
-	w := c.config.DBEntrySize
-	copy(ret, server.rawDB[idx*w:(idx+1)*w])
+	copy(ret, server.row(idx))
 
 	c.FinishedQueryNum += 1
 	c.QueryHistogram[chunkId] += 1

@@ -27,6 +27,7 @@ import (
 	"github.com/blugelabs/bluge/analysis/token"
 	"github.com/blugelabs/bluge/analysis/tokenizer"
 	"github.com/dkblackley/bins-go/globals"
+	"github.com/dkblackley/bins-go/pianopir"
 	"github.com/schollz/progressbar/v3"
 	"github.com/sirupsen/logrus"
 )
@@ -299,6 +300,16 @@ var queryTermStats struct{ queries, terms, truncated atomic.Int64 }
 // queryBinIndices hashes a query's analysed terms to bins (one ID-DB lookup each), keeping only the first maxTerms
 // terms when maxTerms > 0 (the tree's -q keeps the first q* the same way).
 func queryBinIndices(text string, dChoice uint, nBins int, maxTerms uint) []uint64 {
+	return queryBinIndicesBalanced(text, dChoice, nBins, maxTerms, nil)
+}
+
+// queryBinIndicesBalanced is queryBinIndices with constant-work safety and Power-of-Two-Choices scheduling:
+//   - In max mode (or when pir == nil): unchanged from queryBinIndices.
+//   - In constant-work modes (drop / bound): deduplicates repeated query terms, caps the term count at
+//     pir.Config().BatchSize (so queries longer than BatchSize never leak their length), and chooses among the
+//     term's d = 0..dChoice candidate bins (all populated by MakeUnigramDB) whichever lands in the least-loaded
+//     partition under pir's public permutation. Purely local to the client; the server's view is unchanged.
+func queryBinIndicesBalanced(text string, dChoice uint, nBins int, maxTerms uint, pir *pianopir.SimpleBatchPianoPIR) []uint64 {
 	tokens := strictEnglishAnalyzer().Analyze([]byte(text))
 	queryTermStats.queries.Add(1)
 	queryTermStats.terms.Add(int64(len(tokens)))
@@ -306,9 +317,54 @@ func queryBinIndices(text string, dChoice uint, nBins int, maxTerms uint) []uint
 		tokens = tokens[:maxTerms]
 		queryTermStats.truncated.Add(1)
 	}
-	indices := make([]uint64, len(tokens))
+	terms := make([]string, len(tokens))
 	for i, t := range tokens {
-		indices[i] = hashTokenChoice(string(t.Term), dChoice) % uint64(nBins)
+		terms[i] = string(t.Term)
+	}
+	return selectBinIndices(terms, dChoice, nBins, pir)
+}
+
+// selectBinIndices maps analysed query terms to bin indices, using Power-of-Two-Choices over d = 0..dChoice
+// and capping at BatchSize when pir is in a constant-work mode (drop / bound).
+func selectBinIndices(terms []string, dChoice uint, nBins int, pir *pianopir.SimpleBatchPianoPIR) []uint64 {
+	if !pianopir.ConstantWork() || pir == nil || nBins <= 0 {
+		indices := make([]uint64, len(terms))
+		for i, t := range terms {
+			indices[i] = hashTokenChoice(t, dChoice) % uint64(nBins)
+		}
+		return indices
+	}
+	// Deduplicate repeated query terms and cap at public BatchSize so publicN never exceeds BatchSize.
+	maxBatch := int(pir.Config().BatchSize)
+	unique := make([]string, 0, min(len(terms), maxBatch))
+	seen := make(map[string]struct{}, len(terms))
+	for _, t := range terms {
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		unique = append(unique, t)
+		if maxBatch > 0 && len(unique) >= maxBatch {
+			break
+		}
+	}
+	partNum := int(pir.Config().PartitionNum)
+	load := make([]int, max(partNum, 1))
+	indices := make([]uint64, len(unique))
+	for i, t := range unique {
+		// Check dChoice first so ties keep the same bin as the legacy single-choice path.
+		bestBin := hashTokenChoice(t, dChoice) % uint64(nBins)
+		bestPart := int(pir.PartitionOf(bestBin))
+		bestLoad := load[bestPart]
+		for d := uint(0); d < dChoice; d++ {
+			cand := hashTokenChoice(t, d) % uint64(nBins)
+			part := int(pir.PartitionOf(cand))
+			if load[part] < bestLoad {
+				bestBin, bestPart, bestLoad = cand, part, load[part]
+			}
+		}
+		indices[i] = bestBin
+		load[bestPart]++
 	}
 	return indices
 }

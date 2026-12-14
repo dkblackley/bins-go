@@ -152,6 +152,15 @@ func (P *PIRTree) Preprocess() {
 		if err != nil {
 			logrus.Warnf("failed to initialize Stage3 reranker: %v", err)
 		} else {
+			subDocs := bc.S
+			if P.mode == modeCentroid {
+				subDocs = bc.B
+			}
+			maxBlocks := max(bc.KCandidates, 1) * max((subDocs+7)/8, 1)
+			if totalBlocks := (len(sr.DocIDMap) + 7) / 8; totalBlocks > 0 && maxBlocks > totalBlocks {
+				maxBlocks = totalBlocks
+			}
+			sr.QueryBlocks = maxBlocks
 			P.stage3 = sr
 			P.buildQueryEmbIdx()
 		}
@@ -286,6 +295,7 @@ func (P *PIRTree) GetMetaData() map[string]string {
 	meta["pir_batch_drop"] = strconv.FormatBool(pianopir.BatchDrop)
 	meta["pir_requested_lookups"] = strconv.FormatUint(pianopir.RequestedLookups.Load(), 10)
 	meta["pir_dropped_lookups"] = strconv.FormatUint(pianopir.DroppedLookups.Load(), 10)
+	meta["pir_row_shuffle"] = strconv.FormatBool(pianopir.ShuffleRows) // rows in the partitions by a public permutation (since 2026-12-13)
 	meta["pir_threads"] = strconv.Itoa(bm25.PIRThreads)
 	meta["pir_download_small"] = strconv.FormatBool(pianopir.DownloadIfCheaper)
 	meta["pir_chunk_factor"] = ff(pianopir.ChunkSizeFactor)

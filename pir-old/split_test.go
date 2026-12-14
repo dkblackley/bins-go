@@ -14,9 +14,23 @@ func TestSplitByPartitionLimit(t *testing.T) {
 	db := randomDB(rows, words, 3)
 	p := NewSimpleBatchPianoPIR(rows, words*8, batch, db, 20)
 	p.Preprocessing()
+	// 256 distinct rows, most of them in the first partitions (by physical position), the rest random
 	idx := make([]uint64, 0, 256)
-	for _, r := range rand.New(rand.NewSource(5)).Perm(rows)[:256] {
-		idx = append(idx, uint64(r))
+	seen := map[uint64]bool{}
+	for part := uint64(0); part < 4; part++ {
+		for j := uint64(0); j < p.Config().PartitionSize; j++ {
+			r := rowAt(p, part, j)
+			seen[r] = true
+			idx = append(idx, r)
+		}
+	}
+	for _, r := range rand.New(rand.NewSource(5)).Perm(rows) {
+		if len(idx) == 256 {
+			break
+		}
+		if !seen[uint64(r)] {
+			idx = append(idx, uint64(r))
+		}
 	}
 	if _, err := p.Query(idx); err == nil {
 		t.Fatal("expected the unsplit request to be refused")

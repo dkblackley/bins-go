@@ -88,10 +88,7 @@ func (v *TextBins) DoSearch(QID string, _ int) (globals.Decodable, error) {
 	an := strictEnglishAnalyzer()
 	terms := AnalyzeTerms(an, query.Text)
 
-	indices := make([]uint64, len(terms))
-	for i, t := range terms {
-		indices[i] = hashTokenChoice(t, v.config.DChoice) % uint64(v.N)
-	}
+	indices := selectBinIndices(terms, v.config.DChoice, v.N, v.PIR)
 	if uint64(len(indices)) >= v.PIR.Config().BatchSize {
 		logrus.Warnf("Too many indices in batch: %d for QID: %s - Possible corruption incoming", len(indices), QID)
 	}

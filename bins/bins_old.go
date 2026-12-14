@@ -123,7 +123,7 @@ func (v VecBinsOld) DoSearch(QID string, _ int) (globals.Decodable, error) {
 }
 
 func (v VecBinsOld) MakeIndices(QID string) []uint64 {
-	return queryBinIndices(v.Queries[QID].Text, v.config.DChoice, v.N, v.config.MaxTerms)
+	return queryBinIndicesBalanced(v.Queries[QID].Text, v.config.DChoice, v.N, v.config.MaxTerms, v.PIR)
 }
 
 // MakeVecDbOld Takes in args from command line and then outputs a 'VecBinsOld' object that implements the functions

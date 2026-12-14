@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"math/rand"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,10 @@ const (
 	QueryPerPartition     = 2
 	DefaultValue          = 0xdeadbeef
 	DefaultThreadNum      = 1
+	// DummyRow is a sentinel logical row ID representing a padding slot in a public-size batch. It counts toward
+	// len(idx) / publicN so the per-partition query count stays public, but is never placed into a partition
+	// (the partition pads itself with dummy queries instead), so padding never evicts a real lookup.
+	DummyRow = uint64(math.MaxUint64)
 )
 
 type SimpleBatchPianoPIRConfig struct {
@@ -92,6 +97,31 @@ func constantWorkPartitionQueries(queryCount int, partitionNum, failureBits uint
 	return bound
 }
 
+// ShuffleRows makes NewSimpleBatchPianoPIR place the rows in the partitions by a fixed public permutation
+// (ShuffleSeed, the same seed as pianopir's shuffle), not in DB order. The tree's lookups are clustered (neighbouring
+// Stage3 blocks, k-means doc order), so in DB order one partition gets many of them: the constant-work bound overflows
+// and drop mode loses rows. The DB is not copied: each partition reads the shared rawDB through 4-byte row
+// indices (PianoPIRServer.rows), plus 4 bytes per row for the logical -> physical map. The permutation is public
+// and fixed, so it costs no client storage beyond that map and leaks nothing. Every run before 2026-12-13 had it off.
+var ShuffleRows = true
+
+// ShuffleSeed is the seed of the ShuffleRows permutation.
+const ShuffleSeed = 12345
+
+// shufflePermutation returns inv, the logical row stored at each physical position, and perm, its inverse.
+func shufflePermutation(n uint64) (perm, inv []uint32) {
+	inv = make([]uint32, n)
+	for i := range inv {
+		inv[i] = uint32(i)
+	}
+	rand.New(rand.NewSource(ShuffleSeed)).Shuffle(int(n), func(i, j int) { inv[i], inv[j] = inv[j], inv[i] })
+	perm = make([]uint32, n)
+	for phys, logical := range inv {
+		perm[logical] = uint32(phys)
+	}
+	return perm, inv
+}
+
 // it's a simple batch PIR client
 // it does not guarantee to output all the queries
 // the strategy is simple
@@ -124,6 +154,18 @@ type SimpleBatchPianoPIR struct {
 	// every lookup locally: no server interaction, so nothing is revealed.
 	download bool
 	rawDB    []uint64
+
+	// perm maps a logical row to its physical position (partition = position / PartitionSize) when ShuffleRows was
+	// on at creation; nil = DB order.
+	perm []uint32
+}
+
+// physical is row idx's position in the partitioned layout.
+func (p *SimpleBatchPianoPIR) physical(idx uint64) uint64 {
+	if p.perm == nil || idx >= uint64(len(p.perm)) { // out of range: Query reports it
+		return idx
+	}
+	return uint64(p.perm[idx])
 }
 
 // DownloadIfCheaper makes NewSimpleBatchPianoPIR hand the client the plain DB
@@ -181,6 +223,19 @@ func NewSimpleBatchPianoPIR(DBSize uint64, DBEntryByteNum uint64, BatchSize uint
 	}
 
 	subPIR := make([]*PianoPIR, PartitionNum)
+
+	if ShuffleRows {
+		if DBSize >= uint64(noRow) {
+			log.Fatalf("BatchPIR: %d rows do not fit the 32-bit shuffle index", DBSize)
+		}
+		perm, inv := shufflePermutation(DBSize)
+		for i := uint64(0); i < PartitionNum; i++ {
+			start, end := min(i*PartitionSize, DBSize), min((i+1)*PartitionSize, DBSize)
+			// local row j of partition i is logical row inv[i*PartitionSize+j]; a short last partition reads zeros
+			subPIR[i] = newPianoPIRView(PartitionSize, DBEntryByteNum, rawDB, inv[start:end:end], FailureProbLog2)
+		}
+		return &SimpleBatchPianoPIR{config: config, subPIR: subPIR, perm: perm}
+	}
 
 	for i := uint64(0); i < PartitionNum; i++ {
 		start := min(i*PartitionSize, DBSize)
@@ -413,13 +468,32 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 
 	// Arrange the requests first, then use the maximum occupancy. The previous
 	// average occupancy silently discarded requests in overloaded partitions.
+	// partitionQueries holds physical positions (ShuffleRows). In the constant-work modes a row asked for twice in
+	// one batch is queried once, as pianopir does: the client knows its own repeats, and the per-partition count
+	// stays public. DummyRow padding slots count toward len(idx) without stealing real partition slots.
 	partitionQueries := make([][]uint64, p.config.PartitionNum)
+	phys := make([]uint64, len(idx))
+	var seen map[uint64]bool
+	if p.config.ConstantWork {
+		seen = make(map[uint64]bool, len(idx))
+	}
 	for i := 0; i < len(idx); i++ {
-		partitionIdx := idx[i] / p.config.PartitionSize
+		if idx[i] == DummyRow {
+			phys[i] = DummyRow
+			continue
+		}
 		if idx[i] >= p.config.DBSize {
 			return nil, fmt.Errorf("BatchPIR index %d is outside database of size %d", idx[i], p.config.DBSize)
 		}
-		partitionQueries[partitionIdx] = append(partitionQueries[partitionIdx], idx[i])
+		phys[i] = p.physical(idx[i])
+		if seen != nil {
+			if seen[phys[i]] {
+				continue
+			}
+			seen[phys[i]] = true
+		}
+		partitionIdx := phys[i] / p.config.PartitionSize
+		partitionQueries[partitionIdx] = append(partitionQueries[partitionIdx], phys[i])
 	}
 	observedMaxOccupancy := 0
 	for i := uint64(0); i < p.config.PartitionNum; i++ {
@@ -427,21 +501,24 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 			observedMaxOccupancy = len(partitionQueries[i])
 		}
 	}
+	drop := p.config.ConstantWork && BatchDrop && !p.config.NoDrop
+	capped := p.config.ConstantWork && !p.config.NoDrop
 	queryNumToMake := observedMaxOccupancy
-	if p.config.ConstantWork && !(BatchDrop && !p.config.NoDrop) {
+	if drop {
+		// Match pianopir BatchModeDrop: floor publicN at BatchSize so cap >= BatchSize/P = 2
+		// (prevents Stage1 level 0 and Stage3 c<=16 from collapsing to cap=1).
+		publicN := max(len(idx), int(p.config.BatchSize))
+		queryNumToMake = max(publicN/int(p.config.PartitionNum), 1)
+	} else if p.config.ConstantWork {
 		queryNumToMake = constantWorkPartitionQueries(
 			len(idx), p.config.PartitionNum, constantWorkOccupancyFailureBits,
 		)
-		if observedMaxOccupancy > queryNumToMake {
+		if p.config.NoDrop && observedMaxOccupancy > queryNumToMake {
 			return nil, fmt.Errorf(
 				"BatchPIR constant-work occupancy overflow: observed %d queries in one partition, public bound is %d",
 				observedMaxOccupancy, queryNumToMake,
 			)
 		}
-	}
-	drop := p.config.ConstantWork && BatchDrop && !p.config.NoDrop
-	if drop {
-		queryNumToMake = max(len(idx)/int(p.config.PartitionNum), 1)
 	}
 	RequestedLookups.Add(uint64(len(idx)))
 	if uint64(queryNumToMake) >= p.subPIR[0].client.MaxQueryNum-2 {
@@ -531,9 +608,11 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	// now we output the responses in the order of the queries
 	ret := make([][]uint64, len(idx))
 	for i := 0; i < len(idx); i++ {
-		if response, ok := responses[idx[i]]; ok {
+		if idx[i] == DummyRow {
+			ret[i] = make([]uint64, p.config.DBEntrySize)
+		} else if response, ok := responses[phys[i]]; ok {
 			ret[i] = response
-		} else if drop { // left out by the partition cap: an all-zero row, as PACMANN returns
+		} else if capped { // left out by the public partition cap (drop mode or rare bound tail): all-zero row
 			ret[i] = make([]uint64, p.config.DBEntrySize)
 			DroppedLookups.Add(1)
 		} else {
@@ -552,6 +631,10 @@ func (p *SimpleBatchPianoPIR) localQuery(idx []uint64) ([][]uint64, error) {
 	w := p.config.DBEntrySize
 	ret := make([][]uint64, len(idx))
 	for i, row := range idx {
+		if row == DummyRow {
+			ret[i] = make([]uint64, w)
+			continue
+		}
 		if row >= p.config.DBSize {
 			return nil, fmt.Errorf("BatchPIR index %d is outside database of size %d", row, p.config.DBSize)
 		}
@@ -602,11 +685,40 @@ func (p *SimpleBatchPianoPIR) SplitByPartitionLimit(idx []uint64) [][]uint64 {
 	if limit < 1 {
 		limit = 1
 	}
+	// In constant-work modes, split purely by the public chunk size so the sub-batch count and sizes never depend
+	// on secret partition occupancies.
+	if p.config.ConstantWork {
+		maxChunk := len(idx)
+		if BatchDrop && !p.config.NoDrop {
+			maxChunk = max(limit*int(p.config.PartitionNum), 1)
+		} else {
+			// largest m <= len(idx) whose public bound fits under limit
+			lo, hi := 1, len(idx)
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				if constantWorkPartitionQueries(mid, p.config.PartitionNum, constantWorkOccupancyFailureBits) <= limit {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			maxChunk = lo
+		}
+		if len(idx) <= maxChunk {
+			return [][]uint64{idx}
+		}
+		var out [][]uint64
+		for start := 0; start < len(idx); start += maxChunk {
+			out = append(out, idx[start:min(start+maxChunk, len(idx))])
+		}
+		return out
+	}
 	fits := func(b []uint64) bool {
 		occ := make(map[uint64]int)
 		for _, i := range b {
-			occ[i/p.config.PartitionSize]++
-			if occ[i/p.config.PartitionSize] > limit {
+			part := p.physical(i) / p.config.PartitionSize
+			occ[part]++
+			if occ[part] > limit {
 				return false
 			}
 		}

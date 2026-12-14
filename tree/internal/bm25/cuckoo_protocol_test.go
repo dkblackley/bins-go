@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	pianopir "github.com/dkblackley/bins-go/pir-old"
 )
 
 type fixtureRow struct {
@@ -119,6 +122,41 @@ func TestStage2CuckooProtocolLookup(t *testing.T) {
 	}
 	if want := []int{0, 0}; !equalInts(got[17], want) {
 		t.Fatalf("leaf 17 scores=%v; want %v", got[17], want)
+	}
+}
+
+func TestStage1And2ConstantWorkDropWithPadding(t *testing.T) {
+	directory := t.TempDir()
+	vocab := make(map[string]int)
+	rows := make([]fixtureRow, 0, 128)
+	for term := 0; term < 128; term++ {
+		vocab[fmt.Sprintf("t%d", term)] = term
+		rows = append(rows, fixtureRow{
+			termID: uint32(term), nodeID: 1,
+			value: []byte{byte(term + 1), byte(term + 2), byte(term + 3), byte(term + 4)},
+		})
+	}
+	dataPath, idmapPath, vocabPath := writeCuckooFixture(t, directory, "cw_stage1", rows, vocab)
+	oldStrict, oldCW, oldDrop := StrictPIR, PIRConstantWork, pianopir.BatchDrop
+	StrictPIR, PIRConstantWork, pianopir.BatchDrop = true, true, true
+	defer func() { StrictPIR, PIRConstantWork, pianopir.BatchDrop = oldStrict, oldCW, oldDrop }()
+
+	db, err := NewStage1PIRDBWithCuckoo(dataPath, idmapPath, vocabPath, 4, true, 8, DefaultCuckooBuildConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// 1 real term + 7 padding terms: padding uses DummyRow so it never steals partition slots from "t0".
+	terms := []string{"t0", "__pir_padding_1__", "__pir_padding_2__", "__pir_padding_3__",
+		"__pir_padding_4__", "__pir_padding_5__", "__pir_padding_6__", "__pir_padding_7__"}
+	droppedBefore := pianopir.DroppedLookups.Load()
+	root := db.SumChildScoresAtLevel(0, terms, []int{1})
+	if got, want := root[1], []int{1, 2, 3, 4}; !equalInts(got, want) {
+		t.Fatalf("root scores=%v; want %v", got, want)
+	}
+	if got := pianopir.DroppedLookups.Load() - droppedBefore; got != 0 {
+		t.Fatalf("expected 0 dropped real lookups when 7/8 terms are padding, got %d", got)
 	}
 }
 

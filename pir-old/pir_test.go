@@ -471,11 +471,12 @@ func TestBatchPIRDropMode(t *testing.T) {
 	BatchDrop = true
 	defer func() { BatchDrop = false }()
 
-	// 3 rows in partition 0, one in each of the others: cap = len/P = 1 (P = 16), so 2 rows of partition 0 drop
-	P, size := pir.Config().PartitionNum, pir.Config().PartitionSize
-	indices := []uint64{0, 1, 2}
+	// 4 rows in partition 0, one in each of the others: cap = max(len, BatchSize)/P = 32/16 = 2 (matching pianopir),
+	// so 2 rows of partition 0 drop.
+	P := pir.Config().PartitionNum
+	indices := []uint64{rowAt(pir, 0, 0), rowAt(pir, 0, 1), rowAt(pir, 0, 2), rowAt(pir, 0, 3)}
 	for i := uint64(1); i < P; i++ {
-		indices = append(indices, i*size+i)
+		indices = append(indices, rowAt(pir, i, i))
 	}
 	calls := func() (n uint64) {
 		for _, s := range pir.subPIR {
@@ -488,7 +489,7 @@ func TestBatchPIRDropMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("drop-mode query failed: %v", err)
 	}
-	wantPer := max(len(indices)/int(P), 1)
+	wantPer := max(max(len(indices), int(batchSize))/int(P), 1)
 	if got, want := calls()-before, uint64(wantPer)*P; got != want {
 		t.Fatalf("made %d server queries; want public %d (%d per partition)", got, want, wantPer)
 	}
@@ -506,6 +507,23 @@ func TestBatchPIRDropMode(t *testing.T) {
 		t.Fatalf("%d zero rows, %d counted as dropped; want 2 and 2", zero, dropped)
 	}
 
+	// DummyRow padding slots count toward len(idx) without stealing real slots or incrementing DroppedLookups.
+	withDummies := []uint64{rowAt(pir, 0, 0), rowAt(pir, 0, 1), DummyRow, DummyRow}
+	droppedBefore = DroppedLookups.Load()
+	responses, err = pir.Query(withDummies)
+	if err != nil {
+		t.Fatalf("DummyRow query failed: %v", err)
+	}
+	if responses[0][0] != rawDB[withDummies[0]] || responses[1][0] != rawDB[withDummies[1]] {
+		t.Fatalf("real rows around DummyRow corrupted")
+	}
+	if responses[2][0] != 0 || responses[3][0] != 0 {
+		t.Fatalf("DummyRow did not return all-zero rows")
+	}
+	if DroppedLookups.Load() != droppedBefore {
+		t.Fatalf("DummyRow incremented DroppedLookups")
+	}
+
 	pir.SetNoDrop(true)
 	responses, err = pir.Query(indices)
 	pir.SetNoDrop(false)
@@ -515,6 +533,74 @@ func TestBatchPIRDropMode(t *testing.T) {
 	for i, row := range indices {
 		if responses[i][0] != rawDB[row] {
 			t.Fatalf("SetNoDrop row %d: got %#x, want %#x", row, responses[i][0], rawDB[row])
+		}
+	}
+}
+
+// rowAt is the logical row stored at local position j of partition part (ShuffleRows puts rows in the partitions by
+// a permutation, so a test that wants a given partition load picks its rows through this).
+func rowAt(p *SimpleBatchPianoPIR, part, j uint64) uint64 {
+	if rows := p.subPIR[part].server.rows; rows != nil {
+		return uint64(rows[j])
+	}
+	return part*p.config.PartitionSize + j
+}
+
+// The tree's lookups are clustered: Stage3 asks for neighbouring blocks, often the same block twice. In DB order a
+// run of consecutive rows lands in one or two partitions and exceeds the constant-work bound (dropping the excess
+// rows instead of crashing, and failing SetNoDrop); shuffled and with repeats queried once, it fits with 0 drops.
+func TestShuffleSpreadsClusteredLookups(t *testing.T) {
+	defer func(s bool) { ShuffleRows = s }(ShuffleRows)
+	const (
+		dbSize    = uint64(1 << 16)
+		batchSize = uint64(64)
+	)
+	rawDB := make([]uint64, dbSize)
+	for i := range rawDB {
+		rawDB[i] = uint64(i) + 5
+	}
+	idx := make([]uint64, 0, 64)
+	for i := uint64(0); i < 48; i++ {
+		idx = append(idx, 1000+i) // one contiguous run
+	}
+	for i := uint64(0); i < 16; i++ {
+		idx = append(idx, 1000+i) // repeats within the batch
+	}
+	for _, shuffle := range []bool{false, true} {
+		ShuffleRows = shuffle
+		pir := NewSimpleBatchPianoPIR(dbSize, 8, batchSize, rawDB, 20)
+		pir.SetConstantWork(true)
+		pir.Preprocessing()
+		droppedBefore := DroppedLookups.Load()
+		got, err := pir.Query(idx)
+		if !shuffle {
+			if err != nil {
+				t.Fatalf("DB order bound mode should drop excess rows cleanly, got err: %v", err)
+			}
+			if DroppedLookups.Load() <= droppedBefore {
+				t.Fatal("DB order: expected excess rows to be dropped for a contiguous run")
+			}
+			pir.SetNoDrop(true)
+			_, noDropErr := pir.Query(idx)
+			pir.SetNoDrop(false)
+			if noDropErr == nil {
+				t.Fatal("DB order SetNoDrop: expected an error for a contiguous run")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("shuffled: %v", err)
+		}
+		if DroppedLookups.Load() != droppedBefore {
+			t.Fatalf("shuffled: expected 0 dropped lookups, got %d", DroppedLookups.Load()-droppedBefore)
+		}
+		for i, row := range idx {
+			if got[i][0] != rawDB[row] {
+				t.Fatalf("shuffled row %d: got %d want %d", row, got[i][0], rawDB[row])
+			}
+		}
+		if pir.perm == nil || pir.subPIR[0].server.rows == nil {
+			t.Fatal("ShuffleRows on but no permutation")
 		}
 	}
 }

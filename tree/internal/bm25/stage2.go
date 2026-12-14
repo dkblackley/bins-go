@@ -253,16 +253,25 @@ func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes
 	}
 	termKeys := termKeysForQuery(terms, pre.Vocab)
 	logicalCount := len(termKeys) * len(leafNodes)
+	hashes := max(pre.Table.Hashes, 2)
 	keys := make([]uint64, 0, logicalCount)
-	rowIndices := make([]uint64, 0, logicalCount*max(pre.Table.Hashes, 2))
-	for _, termKey := range termKeys {
-		for _, leaf := range leafNodes {
-			if leaf <= 0 || uint64(leaf) > math.MaxUint32 {
-				panic(fmt.Sprintf("Stage2 leaf ID %d does not fit the Cuckoo key", leaf))
-			}
+	rowIndices := make([]uint64, 0, logicalCount*hashes)
+	// Leaf-outer, term-inner order (leafNodes are sorted by descending Stage1 score) so FCFS dropping protects
+	// top-ranked leaves; guaranteed-miss padding/OOV terms emit DummyRow in constant-work mode.
+	for _, leaf := range leafNodes {
+		if leaf <= 0 || uint64(leaf) > math.MaxUint32 {
+			panic(fmt.Sprintf("Stage2 leaf ID %d does not fit the Cuckoo key", leaf))
+		}
+		for _, termKey := range termKeys {
 			key := packedCuckooKey(termKey, uint32(leaf))
 			keys = append(keys, key)
-			rowIndices = append(rowIndices, pre.Table.probes(key)...)
+			if PIRConstantWork && termKey&0x80000000 != 0 {
+				for h := 0; h < hashes; h++ {
+					rowIndices = append(rowIndices, pianopir.DummyRow)
+				}
+			} else {
+				rowIndices = append(rowIndices, pre.Table.probes(key)...)
+			}
 		}
 	}
 	Debugf("Stage2: %d logical keys, %d Cuckoo PIR probes, %d physical slots, %d-byte entries\n",
@@ -278,6 +287,9 @@ func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes
 	for logical, key := range keys {
 		var value []byte
 		for j := logical * probeCount; j < (logical+1)*probeCount; j++ {
+			if rowIndices[j] == pianopir.DummyRow {
+				continue
+			}
 			if StrictPIR {
 				if err := pre.Table.verifyResponse(rowIndices[j], responses[j]); err != nil {
 					panic(err)
@@ -290,7 +302,7 @@ func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes
 		if value == nil {
 			continue
 		}
-		leaf := leafNodes[logical%len(leafNodes)]
+		leaf := leafNodes[logical/len(termKeys)]
 		for subblock, score := range value {
 			acc[leaf][subblock] += int(score)
 		}

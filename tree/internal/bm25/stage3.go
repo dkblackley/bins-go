@@ -369,17 +369,31 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 
 	// --- BLOCKING & SHUFFLING LOGIC START ---
 	blockSize := 8
-	uniqueBlocks := make(map[uint64]bool)
+	seenBlocks := make(map[uint64]bool, len(docIndices))
+	queryBlocks := make([]uint64, 0, len(docIndices))
 
-	// 1. Identify which PHYSICAL blocks we need
+	// 1. Identify which PHYSICAL blocks we need, preserving descending BM25 score order (so FCFS dropping in
+	// constant-work drop mode only drops the lowest-ranked candidate blocks, never top candidates).
 	for _, idx := range docIndices {
-		uniqueBlocks[uint64(sr.physicalDocIndex(idx)/blockSize)] = true
+		bid := uint64(sr.physicalDocIndex(idx) / blockSize)
+		if !seenBlocks[bid] {
+			seenBlocks[bid] = true
+			queryBlocks = append(queryBlocks, bid)
+		}
 	}
 
-	// 2. Prepare block query
-	queryBlocks := make([]uint64, 0, len(uniqueBlocks))
-	for bid := range uniqueBlocks {
-		queryBlocks = append(queryBlocks, bid)
+	// 2. In constant-work modes, enforce a public batch length QueryBlocks so Stage3 never leaks how many
+	// unique 8-doc blocks matched (or whether 0 sub-blocks matched). Padding uses DummyRow so it never steals
+	// partition slots from real candidate blocks.
+	truncated := false
+	if PIRConstantWork && sr.QueryBlocks > 0 {
+		if len(queryBlocks) > sr.QueryBlocks {
+			queryBlocks = queryBlocks[:sr.QueryBlocks]
+			truncated = true
+		}
+		for len(queryBlocks) < sr.QueryBlocks {
+			queryBlocks = append(queryBlocks, pianopir.DummyRow)
+		}
 	}
 
 	// 3. Execute Batch Query. On a small corpus a query's blocks can be a large share of the DB (scifact: 648
@@ -421,6 +435,9 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 	// 4. Unpack responses into map: PhysicalBlockID -> Data
 	blockData := make(map[uint64][]byte)
 	for i, bid := range queryBlocks {
+		if bid == pianopir.DummyRow {
+			continue
+		}
 		data := convertUint64ToBytes(responses[i])
 		if StrictPIR && !droppedRow(responses[i]) {
 			entryBytes := sr.EmbedDim * sr.BytesPerElem * blockSize
@@ -463,7 +480,7 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 			} else {
 				pirMisses++
 			}
-		} else {
+		} else if !truncated {
 			pirMisses++
 		}
 		if pirMisses > 0 {
@@ -600,6 +617,9 @@ func (sr *Stage3Reranker) RerankWith(
 	}
 
 	if len(candidates) == 0 {
+		if PIRConstantWork && sr.pirUsable && sr.pir != nil && sr.QueryBlocks > 0 {
+			sr.GetDocEmbeddingBatch(nil) // send public-size dummy Stage3 batch so 0-hit queries are invisible
+		}
 		return nil, nil, 0, nil
 	}
 	pool := make([]string, len(candidates))

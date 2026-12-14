@@ -419,6 +419,10 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	if p.download {
 		ret := make([][]uint64, len(idx))
 		for i, row := range idx {
+			if row == DummyRow {
+				ret[i] = make([]uint64, 1)
+				continue
+			}
 			if row >= p.config.DBSize {
 				return nil, fmt.Errorf("BatchPIR index %d is outside database of size %d", row, p.config.DBSize)
 			}
@@ -434,7 +438,9 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	// --- START INSERTION: Translate Logical -> Physical IDs ---
 	shuffledIdx := make([]uint64, len(idx))
 	for i, logicalID := range idx {
-		if logicalID < uint64(len(p.permutation)) {
+		if logicalID == DummyRow {
+			shuffledIdx[i] = DummyRow
+		} else if logicalID < uint64(len(p.permutation)) {
 			shuffledIdx[i] = p.permutation[logicalID]
 		} else {
 			shuffledIdx[i] = 0
@@ -450,13 +456,17 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	// queryNumToMake := (len(idx) + int(p.config.PartitionNum) - 1) / int(p.config.PartitionNum)
 
 	// first arrange the queries into the partitions. In the constant-work modes a row asked for twice is
-	// queried once (the client knows its own duplicates; the per-partition count stays public).
+	// queried once (the client knows its own duplicates; the per-partition count stays public), and DummyRow
+	// padding slots count toward len(idx)/publicN without stealing real partition slots.
 	partitionQueries := make([][]uint64, p.config.PartitionNum)
 	var seen map[uint64]bool
 	if ConstantWork() {
 		seen = make(map[uint64]bool, len(idx))
 	}
 	for i := 0; i < len(idx); i++ {
+		if idx[i] == DummyRow {
+			continue
+		}
 		if seen != nil {
 			if seen[idx[i]] {
 				continue
@@ -475,8 +485,8 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	}
 	// How many queries each partition gets (constant_work.go):
 	//   max    the observed maximum load: nothing is dropped, but the count depends on the rows
-	//   bound  a public bound on the maximum load (overflow probability <= 2^-ConstantWorkFailureBits): error on
-	//          overflow, never a drop
+	//   bound  a public bound on the maximum load (overflow probability <= 2^-ConstantWorkFailureBits): any rare
+	//          tail row past the bound is dropped (1-word zero response) rather than aborting
 	//   drop   PACMANN's partial batch retrieval: a public cap of n/P; rows past it are never sent and come back
 	//          as a 1-word zero response (callers treat that as a dropped lookup)
 	queryNumToMake := maxLen
@@ -484,10 +494,6 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 	switch BatchMode {
 	case BatchModeBound:
 		queryNumToMake = constantWorkPartitionQueries(publicN, p.config.PartitionNum, ConstantWorkFailureBits)
-		if maxLen > queryNumToMake {
-			return nil, fmt.Errorf("BatchPIR constant-work overflow: %d queries in one partition, public bound is %d",
-				maxLen, queryNumToMake)
-		}
 	case BatchModeDrop:
 		queryNumToMake = max(publicN/int(p.config.PartitionNum), 1)
 	}
@@ -671,7 +677,11 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 		fmt.Printf("Redo preprocessing. Made %v batches (%v queries in a partition), redo the preprocessing\n", p.FinishedBatchNum, p.QueriesMadeInPartition)
 		p.Preprocessing()
 	} else {
-		p.FinishedBatchNum += uint64(len(idx) / int(p.config.BatchSize))
+		if ConstantWork() {
+			p.FinishedBatchNum += uint64(publicN / int(p.config.BatchSize))
+		} else {
+			p.FinishedBatchNum += uint64(len(idx) / int(p.config.BatchSize))
+		}
 		p.QueriesMadeInPartition += uint64(queryNumToMake)
 	}
 
@@ -683,6 +693,36 @@ func (p *SimpleBatchPianoPIR) Query(idx []uint64) ([][]uint64, error) {
 
 // Downloaded reports whether the client holds the plain DB instead of hints.
 func (p *SimpleBatchPianoPIR) Downloaded() bool { return p.download }
+
+// PartitionOf returns the partition index that holds logicalID under this PIR's public permutation.
+// Purely local to the client (leaks nothing to the server).
+func (p *SimpleBatchPianoPIR) PartitionOf(logicalID uint64) uint64 {
+	if p.download || p.config.PartitionNum <= 1 {
+		return 0
+	}
+	phys := logicalID
+	if logicalID < uint64(len(p.permutation)) {
+		phys = p.permutation[logicalID]
+	}
+	return phys / p.config.PartitionSize
+}
+
+// PartitionCap returns the public per-partition query cap for a batch of queryCount rows in the current
+// BatchMode, or 0 in BatchModeMax (no fixed cap).
+func (p *SimpleBatchPianoPIR) PartitionCap(queryCount int) int {
+	if p.download || p.config.PartitionNum == 0 {
+		return 0
+	}
+	publicN := max(queryCount, int(p.config.BatchSize))
+	switch BatchMode {
+	case BatchModeBound:
+		return constantWorkPartitionQueries(publicN, p.config.PartitionNum, ConstantWorkFailureBits)
+	case BatchModeDrop:
+		return max(publicN/int(p.config.PartitionNum), 1)
+	default:
+		return 0
+	}
+}
 
 func (p *SimpleBatchPianoPIR) LocalStorageSize() float64 {
 	if p.download {

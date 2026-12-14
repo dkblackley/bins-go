@@ -545,10 +545,11 @@ func forEachIDMapRecord(path string, visit func(termID, nodeID uint32, rowIndex 
 	}
 }
 
-// droppedRow reports whether a PIR response is a row PACMANN-style partial batch retrieval left out
-// (pir-old BatchDrop): those come back all zero, so StrictPIR must not compare them with the plaintext.
+// droppedRow reports whether a PIR response is a row left out by a constant-work partition cap
+// (BatchDrop, or a rare 2^-16 tail overflow in bound mode): those come back all zero, so StrictPIR
+// must not compare them with the plaintext.
 func droppedRow(response []uint64) bool {
-	if !pianopir.BatchDrop {
+	if !PIRConstantWork && !pianopir.BatchDrop {
 		return false
 	}
 	for _, w := range response {

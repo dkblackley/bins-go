@@ -30,6 +30,42 @@ type PianoPIRServer struct {
 	rawDB             []uint64
 	privateQueryCount uint64
 	RetrievalCount    uint64
+
+	// rows, when set, is a view of a DB shared by every partition: local row i is row rows[i] of rawDB (rows past
+	// len(rows), or noRow, read as zeros). NewSimpleBatchPianoPIR uses it to shuffle the rows into partitions
+	// without copying the DB, only 4 bytes per row. nil: local row i is rawDB[i*DBEntrySize:].
+	rows    []uint32
+	zeroRow []uint64
+}
+
+const noRow = ^uint32(0)
+
+// row returns DB row idx of this server (read-only: it may be a slice of a shared, mmap'd DB). A row past the end
+// of rawDB, or the part of it past the end (a short last entry), reads as zeros.
+func (s *PianoPIRServer) row(idx uint64) []uint64 {
+	w := s.config.DBEntrySize
+	r := idx
+	if s.rows != nil {
+		if idx >= uint64(len(s.rows)) || s.rows[idx] == noRow {
+			return s.zeros()
+		}
+		r = uint64(s.rows[idx])
+	}
+	if end := (r + 1) * w; end <= uint64(len(s.rawDB)) {
+		return s.rawDB[r*w : end]
+	}
+	out := make([]uint64, w)
+	if r*w < uint64(len(s.rawDB)) {
+		copy(out, s.rawDB[r*w:])
+	}
+	return out
+}
+
+func (s *PianoPIRServer) zeros() []uint64 {
+	if uint64(len(s.zeroRow)) != s.config.DBEntrySize {
+		s.zeroRow = make([]uint64, s.config.DBEntrySize)
+	}
+	return s.zeroRow
 }
 
 // an initialization function for the server
@@ -58,8 +94,7 @@ func (s *PianoPIRServer) NonePrivateQuery(idx uint64) ([]uint64, error) {
 		}
 	}
 
-	// copy the idx*DBEntrySize-th to (idx+1)*DBEntrySize-th elements to ret
-	copy(ret, s.rawDB[idx*s.config.DBEntrySize:(idx+1)*s.config.DBEntrySize])
+	copy(ret, s.row(idx))
 	return ret, nil
 }
 
@@ -81,7 +116,7 @@ func (s *PianoPIRServer) PrivateQuery(offsets []uint32) ([]uint64, error) {
 		}
 
 		// xor the idx*DBEntrySize-th to (idx+1)*DBEntrySize-th elements to ret
-		EntryXor(ret, s.rawDB[idx*s.config.DBEntrySize:(idx+1)*s.config.DBEntrySize], s.config.DBEntrySize)
+		EntryXor(ret, s.row(idx), s.config.DBEntrySize)
 
 		//for i := uint64(0); i < s.config.DBEntrySize; i++ {
 		//	ret[i] ^= s.rawDB[idx*s.config.DBEntrySize+i]
@@ -385,6 +420,29 @@ func (c *PianoPIRClient) Preprocessing(rawDB []uint64) {
 	}
 }
 
+// preprocess runs the offline phase over the server's DB. A server with a row view (shuffled partition) is streamed
+// chunk by chunk through one reused buffer: the same hints, PreprocBytes and PreprocCount as a contiguous DB.
+func (c *PianoPIRClient) preprocess(s *PianoPIRServer) {
+	if s.rows == nil {
+		c.Preprocessing(s.rawDB)
+		return
+	}
+	c.Initialization()
+	c.PreprocCount++
+	c.PreprocBytes += c.config.DBSize * c.config.DBEntrySize * 8
+	if c.skipPrep || c.sim != nil {
+		return
+	}
+	w := c.config.DBEntrySize
+	chunk := make([]uint64, c.config.ChunkSize*w)
+	for i := uint64(0); i < c.config.SetSize; i++ {
+		for j := uint64(0); j < c.config.ChunkSize; j++ {
+			copy(chunk[j*w:(j+1)*w], s.row(i*c.config.ChunkSize+j))
+		}
+		c.UpdatePreprocessing(i, chunk) // reads chunk, keeps copies only
+	}
+}
+
 func (c *PianoPIRClient) UpdatePreprocessing(chunkId uint64, chunk []uint64) {
 
 	seed := time.Now().UnixNano()
@@ -644,8 +702,17 @@ func NewPianoPIR(DBSize uint64, DBEntryByteNum uint64, rawDB []uint64, FailurePr
 	}
 }
 
+// newPianoPIRView is a PianoPIR over DBSize rows of a shared DB: local row i is row rows[i] of rawDB (see
+// PianoPIRServer.rows). rawDB is never copied or written.
+func newPianoPIRView(DBSize uint64, DBEntryByteNum uint64, rawDB []uint64, rows []uint32, FailureProbLog2 uint64) *PianoPIR {
+	config := newPianoPIRConfig(DBSize, DBEntryByteNum, FailureProbLog2)
+	server := NewPianoPIRServer(config, rawDB)
+	server.rows = rows
+	return &PianoPIR{config: config, client: NewPianoPIRClient(config), server: server}
+}
+
 func (p *PianoPIR) Preprocessing() {
-	p.client.Preprocessing(p.server.rawDB)
+	p.client.preprocess(p.server)
 }
 
 func (p *PianoPIR) DummyPreprocessing() {
@@ -657,7 +724,7 @@ func (p *PianoPIR) Query(idx uint64, realQuery bool) ([]uint64, error) {
 
 	if p.client.FinishedQueryNum == p.client.MaxQueryNum {
 		fmt.Printf("exceed the maximum number of queries %v and redo preprocessing\n", p.client.MaxQueryNum)
-		p.client.Preprocessing(p.server.rawDB)
+		p.client.preprocess(p.server)
 	}
 
 	return p.client.Query(idx, p.server, realQuery)

@@ -278,16 +278,27 @@ func (db *Stage1PIRDB) queryCuckooRows(level int, termKeys []uint32, nodeIDs []i
 	levelDB := db.level(level)
 	table := levelDB.Table
 	logicalCount := len(termKeys) * len(nodeIDs)
-	rowIndices := make([]uint64, 0, logicalCount*max(table.Hashes, 2))
+	hashes := max(table.Hashes, 2)
+	rowIndices := make([]uint64, 0, logicalCount*hashes)
 	keys := make([]uint64, 0, logicalCount)
-	for _, termKey := range termKeys {
-		for _, nodeID := range nodeIDs {
-			if nodeID <= 0 || uint64(nodeID) > math.MaxUint32 {
-				panic(fmt.Sprintf("Stage1 node ID %d does not fit the Cuckoo key", nodeID))
-			}
+	// Node-outer, term-inner order: nodeIDs are sorted by descending beam score, so under FCFS dropping in
+	// constant-work drop mode the highest-scoring beam candidates keep all their terms and drops only hit the tail.
+	// In constant-work mode, guaranteed-miss padding/OOV terms (high bit set) emit DummyRow so they keep the
+	// exact public batch size without stealing partition slots from real terms.
+	for _, nodeID := range nodeIDs {
+		if nodeID <= 0 || uint64(nodeID) > math.MaxUint32 {
+			panic(fmt.Sprintf("Stage1 node ID %d does not fit the Cuckoo key", nodeID))
+		}
+		for _, termKey := range termKeys {
 			key := packedCuckooKey(termKey, uint32(nodeID))
 			keys = append(keys, key)
-			rowIndices = append(rowIndices, table.probes(key)...)
+			if PIRConstantWork && termKey&0x80000000 != 0 {
+				for h := 0; h < hashes; h++ {
+					rowIndices = append(rowIndices, pianopir.DummyRow)
+				}
+			} else {
+				rowIndices = append(rowIndices, table.probes(key)...)
+			}
 		}
 	}
 	Debugf("Stage1 level %d: %d logical keys, %d Cuckoo PIR probes, %d physical slots, %d-byte entries\n",
@@ -303,6 +314,9 @@ func (db *Stage1PIRDB) queryCuckooRows(level int, termKeys []uint32, nodeIDs []i
 	probeCount := len(rowIndices) / max(len(keys), 1)
 	for i, key := range keys {
 		for j := i * probeCount; j < (i+1)*probeCount; j++ {
+			if rowIndices[j] == pianopir.DummyRow {
+				continue
+			}
 			if StrictPIR {
 				if err := table.verifyResponse(rowIndices[j], responses[j]); err != nil {
 					panic(err)
@@ -351,8 +365,8 @@ func (db *Stage1PIRDB) SumChildScoresAtLevel(level int, terms []string, nodeIDs 
 
 	rows := db.queryCuckooRows(level, termKeysForQuery(terms, db.Vocab), nodeIDs)
 	rowIndex := 0
-	for range terms {
-		for _, nodeID := range nodeIDs {
+	for _, nodeID := range nodeIDs {
+		for range terms {
 			for child, score := range rows[rowIndex] {
 				acc[nodeID][child] += int(score)
 			}
@@ -397,7 +411,7 @@ func (db *Stage1PIRDB) GetScoreBatchCovered(termIDs []int, nodeIDs []int, coverT
 	for termIndex, termID := range termIDs {
 		result[termID] = make(map[int][]byte)
 		for nodeIndex, nodeID := range nodeIDs {
-			result[termID][nodeID] = rows[termIndex*len(nodeIDs)+nodeIndex]
+			result[termID][nodeID] = rows[nodeIndex*len(termKeys)+termIndex]
 		}
 	}
 	return result

@@ -14,12 +14,18 @@ import (
 //     pianopir/batch-pir.go): a public cap of max(len(idx), BatchSize)/PartitionNum queries per partition; rows past
 //     it are never sent and come back as a 1-word zero response. Public schedule, some lookups lost.
 //   - BatchModeBound: pad each partition to constantWorkPartitionQueries(max(len(idx), BatchSize), PartitionNum),
-//     a public bound on the maximum load that fails with probability at most 2^-ConstantWorkFailureBits. A batch
-//     over it is an error, never a silent drop. Public schedule, nothing lost, more queries.
+//     a public bound on the maximum load whose overflow probability is at most 2^-ConstantWorkFailureBits. Any
+//     rare tail row past the public bound is dropped (1-word zero response, counted in BatchDroppedLookups)
+//     rather than aborting, so there is no abort side channel and long runs never crash on a 2^-16 tail draw.
 //
 // In drop and bound a lookup the client already has cached still sends a dummy query, so repeats are invisible
 // too. Set it before the first query. pir-old (the tree) has its own copy of this switch (BatchDrop + ConstantWork).
 var BatchMode = BatchModeMax
+
+// DummyRow is a sentinel logical row ID representing a padding slot in a public-size batch. It counts toward
+// len(idx) / publicN so the per-partition query count stays public, but is never placed into a partition (the
+// partition pads itself with dummy queries instead), so padding never evicts a real lookup.
+const DummyRow = uint64(math.MaxUint64)
 
 const (
 	BatchModeMax   = "max"
