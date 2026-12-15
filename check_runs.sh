@@ -44,8 +44,8 @@ if [[ "$LEAN_GRID" == 1 ]]; then
 fi
 [[ "$SIMULATE" == 1 ]] && RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results_simulated}"   # simulated runs
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
-# BatchPIR mode being checked (slurm_common.sh): drop / bound folders end in _drop / _bound
-PIR_BATCH_MODE="${PIR_BATCH_MODE:-max}"; BATCH_SFX=""; [[ "$PIR_BATCH_MODE" == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
+# BatchPIR mode being checked (slurm_common.sh): drop by default (matches run_me.sh); set PIR_BATCH_MODE=max for old runs
+PIR_BATCH_MODE="${PIR_BATCH_MODE:-drop}"; BATCH_SFX=""; [[ "$PIR_BATCH_MODE" == max ]] || BATCH_SFX="_$PIR_BATCH_MODE"
 BRES="${RESULTS_ROOT:-/scratch/dblackle/results}"
 SINCE_FILE="${SINCE_FILE:-logs/check/since}"
 if [[ "${1:-}" == "--mark" ]]; then

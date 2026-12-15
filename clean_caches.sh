@@ -2,7 +2,10 @@
 # clean_caches.sh: delete caches nothing will use again. run_me.sh runs it (DO_IT=1) after it has resubmitted.
 #
 #   bash clean_caches.sh                 # dry run: what it would delete and how much (changes nothing)
-#   DO_IT=1 bash clean_caches.sh         # delete
+#   DO_IT=1 bash clean_caches.sh         # delete finished/unused caches
+#   FORCE=1 bash clean_caches.sh         # dry run: ALL program-built caches regardless of waiting configs
+#   FORCE=1 DO_IT=1 bash clean_caches.sh # delete ALL program-built caches (cuckoo_cache*, pac, temp_storage);
+#                                          NEVER touches results*, datasets/, data/, index_*, or indexes/
 #   REAL=1 ...                           # judge "finished" by the real runs' results (default: the simulated ones)
 #   CLEAN_ONLY=tree ...                  # only the tree caches (sections 1 and 1b), not the PACMANN graph files
 #   CLEAN_SELF=<jobid>_<task> ...        # don't count this array task as queued/running (a tree job cleaning up as
@@ -34,16 +37,65 @@ if [[ "${REAL:-0}" == 1 ]]; then export SIMULATE=0; else export SIMULATE=1; fi
 source ./slurm_common.sh
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
 DO="${DO_IT:-}"
+FORCE="${FORCE:-0}"
 PAC_DIR="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}"
 # BatchPIR modes being run (run_me.sh BATCH_MODES; slurm_common.sh PIR_BATCH_MODE): a tree shape's tables are only
 # finished when every one of these modes has the config's results (drop / bound folders end in _drop / _bound)
-MODE_SFXS=(); for m in ${BATCH_MODES:-max}; do [[ $m == max ]] && MODE_SFXS+=("") || MODE_SFXS+=("_$m"); done
+MODE_SFXS=(); for m in ${BATCH_MODES:-drop}; do [[ $m == max ]] && MODE_SFXS+=("") || MODE_SFXS+=("_$m"); done
 missing_any_mode() {   # missing_any_mode <folder path without the mode suffix> -> true if some mode has no results
     local x; for x in "${MODE_SFXS[@]}"; do [[ -s "$1$x/metadata.json" ]] || return 0; done; return 1
 }
 queued_any_mode() {    # queued_any_mode <folder name without the mode suffix>
     local x; for x in "${MODE_SFXS[@]}" _drop _bound ""; do [[ -n "${QNAME[$1$x]:-}" ]] && return 0; done; return 1
 }
+
+kb_total=0
+del() {   # del <path>: count it and delete it (DO_IT=1)
+    local kb; kb=$(du -sk "$1" 2>/dev/null | cut -f1); kb_total=$((kb_total + ${kb:-0}))
+    [[ -n "$DO" ]] && rm -rf -- "$1"
+    return 0
+}
+
+# ---- FORCE=1: wipe ALL program-built runtime caches (cuckoo_cache, cuckoo_cache_abl, pac, temp_storage),
+#      regardless of waiting/queued configs or unfinished results. Never touches results*, datasets/, data/, indexes/.
+if [[ "$FORCE" == 1 ]]; then
+    if command -v squeue >/dev/null 2>&1; then
+        n_run=$(squeue -u "$USER" -h -t RUNNING 2>/dev/null | wc -l)
+        (( n_run > 0 )) && echo "   WARNING: $n_run job(s) are currently RUNNING in squeue (may be mmap'ing cuckoo_cache or temp_storage)"
+    fi
+    n_cc=0 n_abl=0 n_pac=0 n_tmp=0
+    for ddir in cuckoo_cache/*; do
+        [[ -e "$ddir" ]] || continue
+        echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
+        del "$ddir"; n_cc=$((n_cc + 1))
+    done
+    for ddir in cuckoo_cache_abl/*; do
+        [[ -e "$ddir" ]] || continue
+        echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
+        del "$ddir"; n_abl=$((n_abl + 1))
+    done
+    if [[ "${CLEAN_ONLY:-}" != tree ]]; then
+        if [[ -d "$PAC_DIR" ]]; then
+            for f in "$PAC_DIR"/*; do
+                [[ -e "$f" ]] || continue
+                del "$f"; n_pac=$((n_pac + 1))
+            done
+        fi
+        if [[ -d temp_storage ]]; then
+            for f in temp_storage/*; do
+                [[ -e "$f" ]] || continue
+                del "$f"; n_tmp=$((n_tmp + 1))
+            done
+        fi
+    fi
+    verb=$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")
+    printf '   FORCE summary: cuckoo_cache=%d, cuckoo_cache_abl=%d, pac=%d, temp_storage=%d (%s)\n' \
+        "$n_cc" "$n_abl" "$n_pac" "$n_tmp" "$verb"
+    printf '   %s %d GB\n' "$([[ -n "$DO" ]] && echo freed || echo "would free")" $(( kb_total / 1048576 ))
+    [[ -n "$DO" ]] || echo "   (dry run: FORCE=1 DO_IT=1 bash clean_caches.sh deletes them)"
+    exit 0
+fi
+
 command -v squeue >/dev/null || { echo "   no squeue here, caches not checked"; exit 0; }
 
 # folders queued jobs of this mode will write (compared by folder name) and method|dataset pairs we can't map
@@ -55,13 +107,6 @@ done < <(RESULTS_DIR=/x SIMULATE=0 queued_dirs 2>/dev/null; RESULTS_DIR=/x SIMUL
 # every running pacmann job counts, simulated or real: the caches are shared by both kinds
 while read -r name; do d=${name#pacmann_}; PACRUN["${d%%_*}"]=1; done \
     < <(squeue -u "$USER" -h -t RUNNING -o %j 2>/dev/null | grep '^pacmann_' | sort -u)
-
-kb_total=0
-del() {   # del <path>: count it and delete it (DO_IT=1)
-    local kb; kb=$(du -sk "$1" 2>/dev/null | cut -f1); kb_total=$((kb_total + ${kb:-0}))
-    [[ -n "$DO" ]] && rm -rf -- "$1"
-    return 0
-}
 
 # ---- 1. tree Cuckoo cache
 n_del=0 n_keep=0

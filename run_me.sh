@@ -10,8 +10,8 @@
 #   bash run_me.sh nq fever              # only these datasets
 #   DRY_RUN=1 bash run_me.sh             # show what it would submit, change nothing
 #   STAGES="bins tree" bash run_me.sh    # only some methods
-#   BATCH_MODES=drop bash run_me.sh      # only some BatchPIR modes (default: max drop bound, see below)
-#   BATCH_MODE_DATASETS="scifact nq msmarco fever dbpedia-entity" bash run_me.sh   # where drop / bound run
+#   BATCH_MODES=max bash run_me.sh       # override BatchPIR mode (default: drop only; max / bound still supported)
+#   BATCH_MODE_DATASETS="scifact nq" bash run_me.sh   # limit drop/bound to some datasets (default: all)
 #   LEAN_GRID=0 bash run_me.sh           # full legacy sweep (default LEAN_GRID=1: per-dataset pruned grids)
 #
 # Per-dataset lean grid (LEAN_GRID=1, default since 2026-12-15): drops parameter values that never appear on any
@@ -19,10 +19,9 @@
 # no text/maxterms, skips cells with client storage > EMBED_DB_MB; tree: SWEEP=lean; pacmann: PACMANN_GRID=g5).
 # Functionally reproduces the full paper sweep while cutting ~50-65% of jobs. Set LEAN_GRID=0 for the full sweep.
 #
-# BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): every config runs once per
-# mode. max = the default and every run before 2026-12-12 (old folder names); drop = PACMANN's partial batch retrieval
-# (folders end in _drop); bound = public bound, abort on overflow (folders end in _bound). Steps 4 and 6 run per mode.
-# drop and bound only run on the datasets in BATCH_MODE_DATASETS (default: scifact nq msmarco fever); max on all.
+# BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): default is drop only
+# (folders end in _drop, matching PACMANN's constant-work partial batch retrieval; old max runs stay untouched with
+# no suffix). bound / max can still be run explicitly via BATCH_MODES="max" or BATCH_MODES="drop bound".
 #
 # What it does, in order:
 #   1. git pull --ff-only (NO_PULL=1 skips it); if this script changed, it restarts itself
@@ -93,7 +92,7 @@ main() {
     local started; started=$(date +%FT%T)
     local datasets="${*:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
     local stages="${STAGES:-bins pacmann tree}"
-    local modes="${BATCH_MODES:-max drop bound}"
+    local modes="${BATCH_MODES:-drop}"
     export BATCH_MODES="$modes"   # clean_caches.sh (here and at the end of every tree job) keeps tables until all are done
     [[ "${REAL:-0}" == 1 && -z "${STAGES:-}" ]] && stages+=" tiptoe coeus"   # real Tiptoe / Coeus (timed) with the real runs
     local mode="REAL runs (REAL=1)"
@@ -155,10 +154,10 @@ main() {
     queued_dirs > "$QUEUED_FILE"
     echo "== resubmitting (jobs in the queue now cover $(grep -vc '^?' "$QUEUED_FILE") configs; those are skipped)"
     local bm mode_ds
-    mode_datasets() {   # mode_datasets <mode> -> the datasets it runs on: all for max, else those in BATCH_MODE_DATASETS
-        local d out=""
+    mode_datasets() {   # mode_datasets <mode> -> the datasets it runs on (all by default; BATCH_MODE_DATASETS filters non-max)
+        local d out="" allow="${BATCH_MODE_DATASETS:-all}"
         for d in $datasets; do
-            [[ $1 == max || " ${BATCH_MODE_DATASETS:-scifact nq msmarco fever} " == *" $d "* ]] && out+="$d "
+            [[ $1 == max || "$allow" == all || " $allow " == *" $d "* ]] && out+="$d "
         done
         echo "$out"
     }
