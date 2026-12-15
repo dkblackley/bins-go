@@ -25,7 +25,8 @@ REAL TIMINGS (default)
 ----------------------
 Every run is loaded from the simulated results as above. With g.REAL_TIMINGS (default on) its timing keys
 (TIMING_KEYS: total_time, preprocessing_time, maintenance_time, rerank_time, graph_generation_time, and their
-_bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS, if that run
+_bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS (a simulated
+x_bound / x_drop folder uses the real folder x, without the BatchPIR suffix, when there is no real x_bound), if that run
 says "Simulated": "false"; run['timing_source'] = 'real'. Nothing else comes from the real run. Configs without one
 keep NaN and are counted in MISSING_REAL_TIMINGS; require_real_timings(runs) raises MissingRealTimings for a table
 that must have them. Tiptoe / Coeus are never touched (quality and communication only).
@@ -969,9 +970,12 @@ def is_timing_key(key):
 
 
 def _real_timing_run(folder, method, real_dirs):
-    """the parsed real run of `folder` (first real dir that has it, "Simulated": "false"), or None"""
-    for d in real_dirs:
-        p = os.path.join(d, folder, 'metadata.json')
+    """the parsed real run of `folder` (first real dir that has it, "Simulated": "false"), or None. A simulated
+    folder with a BatchPIR suffix (x_bound / x_drop) takes its timings from the real run of the same folder name
+    without it (x: the real sweep has no suffix), unless a real x_bound / x_drop run exists."""
+    names = list(dict.fromkeys((folder, split_batch_mode(folder)[0])))
+    for d, name in ((d, n) for n in names for d in real_dirs):
+        p = os.path.join(d, name, 'metadata.json')
         if not os.path.exists(p):
             continue
         try:
@@ -980,7 +984,7 @@ def _real_timing_run(folder, method, real_dirs):
             continue
         if str(meta.get('Simulated', '')).lower() != 'false':   # simulated, or a pre-November run that doesn't say
             continue
-        run = PARSERS[method](os.path.basename(folder), meta)
+        run = PARSERS[method](split_batch_mode(os.path.basename(name))[0], meta)
         if run:
             return run
     return None

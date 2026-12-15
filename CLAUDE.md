@@ -78,10 +78,11 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
   (README 9).
 - **Memory/time estimates, buckets, partitions**: `slurm_common.sh`.
 - **BatchPIR mode** (`pianopir/constant_work.go`, `pir_app -pir-batch-mode`, slurm `PIR_BATCH_MODE`): `drop` (default
-  in `run_me.sh`, `check_runs.sh`, `clean_caches.sh`, and `plotting/globals.py` since 2026-12-15: PACMANN's
+  in `run_me.sh`, `check_runs.sh`, and `clean_caches.sh` since 2026-12-15: PACMANN's
   constant-work partial batch retrieval, folders end in `_drop`), `max` (every run before 2026-12-12, old folder names
   with no suffix, kept intact) or `bound` (public bound, `_bound`). Override with `BATCH_MODES=...` / `PIR_BATCH_MODE=...`
-  (`all` in the loader for mode comparisons, `run['batch_mode']`).
+  (`all` in the loader for mode comparisons, `run['batch_mode']`). The plotting loader (`plotting/globals.py`) defaults
+  to `bound`; real timings for a `_bound` / `_drop` folder come from the real run's folder without the suffix.
 - **Result folder names**: README 7.1. The same names are rebuilt in `queued_dirs` (`slurm_common.sh`),
   `check_runs.sh` and `plotting/load_results.py`, so change all of them together.
 - **Metrics written per run**: `main.go` (`calcMRR`, `calcRecall`, metadata) → `metadata.json`.

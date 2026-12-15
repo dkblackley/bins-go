@@ -58,10 +58,11 @@ if not os.path.isdir(_SIM_DEFAULT):
 SIMULATED_RESULTS_DIR = os.environ.get('SIMULATED_RESULTS_DIR', _SIM_DEFAULT)
 SIMULATED_RESULTS_DIRS = [d for d in SIMULATED_RESULTS_DIR.split(os.pathsep) if d]
 # BatchPIR mode of the bins / pacmann / tree runs to load (pianopir/constant_work.go, slurm_common.sh PIR_BATCH_MODE):
-# drop (default since 2026-12-15: PACMANN's constant-work partial batch retrieval, folders end in _drop), max (every run
-# before 2026-12-12, old folder names with no suffix) or bound (_bound: public bound). 'all' loads every mode, each run
-# tagged run['batch_mode']: for comparing modes, not for the normal plots (each config would appear once per mode).
-PIR_BATCH_MODE = os.environ.get('PIR_BATCH_MODE', 'drop')
+# bound (default for plotting since 2026-12-15: public bound, folders end in _bound), drop (PACMANN's constant-work
+# partial batch retrieval, _drop), max (every run before 2026-12-12, old folder names with no suffix). 'all' loads every
+# mode, each run tagged run['batch_mode']: for comparing modes, not for the normal plots (each config would appear once
+# per mode). Real timings (REAL_TIMINGS) are still read from the real run's folder of the same name without the suffix.
+PIR_BATCH_MODE = os.environ.get('PIR_BATCH_MODE', 'bound')
 if PIR_BATCH_MODE not in ('max', 'drop', 'bound', 'all'):
     raise ValueError(f"PIR_BATCH_MODE={PIR_BATCH_MODE!r}: want max, drop, bound or all")
 FALLBACK_TO_SIMULATED = os.environ.get('FALLBACK_TO_SIMULATED', '1') != '0'
