@@ -81,6 +81,7 @@ for ddir in cuckoo_cache/*/; do
     # shape -> number of grid configs still to do (no metadata.json, or a queued job writes it)
     declare -A todo=()
     tag=$(tree_cuckoo_tag "$d")
+    clean_sweep="${SWEEP:-all}"; [[ "$clean_sweep" == list ]] && clean_sweep=$([[ "${LEAN_GRID:-0}" == 1 ]] && echo lean || echo all)
     while read -r _ ds B r s L q c; do
         B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
         name="tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
@@ -91,7 +92,7 @@ for ddir in cuckoo_cache/*/; do
         else
             todo[$key]=${todo[$key]:-0}
         fi
-    done < <(DATASET="$d" SWEEP=all bash tree_sweep_grid.sh --list 2>/dev/null)
+    done < <(DATASET="$d" SWEEP="$clean_sweep" bash tree_sweep_grid.sh --list 2>/dev/null)
     # tree ablation configs on the main doc order with Round 1 / 2 use the same tables
     while read -r _ ds B r s L q c v; do
         B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}; v=${v#variant=}

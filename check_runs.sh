@@ -34,6 +34,14 @@ export DATASETS_ROOT="${DATASETS_ROOT:-../datasets}"
 export DATASET_DIR="${DATASET_DIR:-$DATASETS_ROOT}"
 # Simulated runs by default, like run_me.sh (REAL=1 checks the real runs' results/ folder instead)
 if [[ "${REAL:-0}" == 1 ]]; then export SIMULATE=0; else export SIMULATE=1; fi
+# Match run_me.sh's per-dataset lean grid by default (LEAN_GRID=0 checks the full legacy grid)
+export LEAN_GRID="${LEAN_GRID:-1}"
+if [[ "$LEAN_GRID" == 1 ]]; then
+    export BINS_VECS="${BINS_VECS:-true false}"
+    export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
+    export SWEEP="${SWEEP:-lean}"
+    export PACMANN_GRID="${PACMANN_GRID:-g5}"
+fi
 [[ "$SIMULATE" == 1 ]] && RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results_simulated}"   # simulated runs
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
 # BatchPIR mode being checked (slurm_common.sh): drop / bound folders end in _drop / _bound

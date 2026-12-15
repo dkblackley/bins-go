@@ -12,6 +12,12 @@
 #   STAGES="bins tree" bash run_me.sh    # only some methods
 #   BATCH_MODES=drop bash run_me.sh      # only some BatchPIR modes (default: max drop bound, see below)
 #   BATCH_MODE_DATASETS="scifact nq msmarco fever dbpedia-entity" bash run_me.sh   # where drop / bound run
+#   LEAN_GRID=0 bash run_me.sh           # full legacy sweep (default LEAN_GRID=1: per-dataset pruned grids)
+#
+# Per-dataset lean grid (LEAN_GRID=1, default since 2026-12-15): drops parameter values that never appear on any
+# Pareto frontier or Fixed-MRR/Recall/Storage/Fraction pick on that dataset (bins: run_bins_*.slurm LEAN_GRID=1,
+# no text/maxterms, skips cells with client storage > EMBED_DB_MB; tree: SWEEP=lean; pacmann: PACMANN_GRID=g5).
+# Functionally reproduces the full paper sweep while cutting ~50-65% of jobs. Set LEAN_GRID=0 for the full sweep.
 #
 # BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): every config runs once per
 # mode. max = the default and every run before 2026-12-12 (old folder names); drop = PACMANN's partial batch retrieval
@@ -52,6 +58,15 @@ main() {
     else
         export SIMULATE=1 NORAM="${NORAM:-1}"
     fi
+    # Per-dataset lean grid by default (LEAN_GRID=0 restores the full legacy sweep). Any explicit caller override
+    # of BINS_VECS, MAXTERMS_DATASETS, SWEEP or PACMANN_GRID still wins.
+    export LEAN_GRID="${LEAN_GRID:-1}"
+    if [[ "$LEAN_GRID" == 1 ]]; then
+        export BINS_VECS="${BINS_VECS:-true false}"
+        export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
+        export SWEEP="${SWEEP:-lean}"
+        export PACMANN_GRID="${PACMANN_GRID:-g5}"
+    fi
     local self; self=$(readlink -f "$0")
     cd "$(dirname "$self")"
 
@@ -83,8 +98,11 @@ main() {
     [[ "${REAL:-0}" == 1 && -z "${STAGES:-}" ]] && stages+=" tiptoe coeus"   # real Tiptoe / Coeus (timed) with the real runs
     local mode="REAL runs (REAL=1)"
     [[ "$SIMULATE" == 1 ]] && mode="simulated$([[ "$NORAM" == 1 ]] && echo ", low-RAM (-noram)") (REAL=1 for real runs)"
+    local grid_desc="full legacy (LEAN_GRID=0)"
+    [[ "$LEAN_GRID" == 1 ]] && grid_desc="lean per-dataset (SWEEP=$SWEEP, PACMANN_GRID=$PACMANN_GRID, BINS_VECS='$BINS_VECS'; LEAN_GRID=0 for full)"
     echo "run_me.sh $started  datasets: $datasets  stages: $stages${DRY_RUN:+  (DRY_RUN: nothing is submitted)}"
     echo "   mode: $mode, BatchPIR modes: $modes"
+    echo "   grid: $grid_desc"
     git log -1 --format='   code: %h %ci %s'
 
     # ---- 2. exec bits

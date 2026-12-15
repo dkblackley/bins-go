@@ -42,6 +42,7 @@ export GOMAXPROCS="${SLURM_CPUS_PER_TASK:-8}"   # Go threads = the CPUs slurm ga
 source "${ROOT_DIR}/tree_ablation_grid.sh"   # also sources tree_sweep_grid.sh
 
 task_id=$(( ${SLURM_ARRAY_TASK_ID:-0} + ${ARRAY_OFFSET:-0} ))
+GRID_SWEEP="${SWEEP:-all}"
 if [[ -n "${CONFIG_LIST:-}" ]]; then
     if [[ "${1:-}" == "--count" ]]; then
         echo "$(grep -c . "$CONFIG_LIST") configs in $CONFIG_LIST (use --array=0-$(( $(grep -c . "$CONFIG_LIST") - 1 )))"; exit 0
@@ -189,7 +190,7 @@ clean_caches_at_end() {
     echo "== clean_caches.sh (REAL=$real, tree caches only)"
     ( flock -w 300 9 || { echo "   another job is cleaning the caches, skipped"; exit 0; }
       REAL=$real DO_IT=1 CLEAN_ONLY=tree CLEAN_SELF="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-x}}_${SLURM_ARRAY_TASK_ID:-0}" \
-          RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results}" bash "${ROOT_DIR}/clean_caches.sh"
+          SWEEP="$GRID_SWEEP" RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results}" bash "${ROOT_DIR}/clean_caches.sh"
     ) 9>"${ROOT_DIR}/logs/.clean_caches.lock" || echo "   clean_caches.sh failed (ignored)"
 }
 

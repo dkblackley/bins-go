@@ -25,16 +25,18 @@ set -euo pipefail
 #   g1 (until 2026-11-17)  k 10 100 x steps 5..30 x neighbours 8..48
 #   g2 (2026-11-17)        k 10 x steps 1 3 5..30 x neighbours 2 4 8..48
 #   g3 (2026-11-17)        k 10 x steps 3 5..30 x neighbours 2 4 8..48
-#   g4 (2026-11-18)        g3 + pacmann_extra (per dataset, after the grid so g3's task numbers stay the same) <- current
+#   g4 (2026-11-18)        g3 + pacmann_extra (per dataset, after the grid so g3's task numbers stay the same)
+#   g5 (2026-12-15)        lean per-dataset g4: drops neighbours=2 on non-scifact datasets (0% Pareto/fixed-X value)
 # neighbours=1 can't run: BatchSize 1 gives 0 PIR partitions (pianopir NewSimpleBatchPianoPIR) and the NGT build
 # finds no neighbour (it searches int(1.5*m) = 1 = the vertex itself).
 # Changing the grid: add a new case here, make it the default, and set PACMANN_GRID in datasets/run_all.sh to it.
 PACMANN_GRID="${PACMANN_GRID:-g4}"
 case "$PACMANN_GRID" in
-    g1) PACMANN_K="10 100"; PACMANN_STEPS="5 10 15 20 25 30";     PACMANN_NEIGHB="8 16 24 32 40 48" ;;
-    g2) PACMANN_K="10";     PACMANN_STEPS="1 3 5 10 15 20 25 30"; PACMANN_NEIGHB="2 4 8 16 24 32 40 48" ;;
-    g3|g4) PACMANN_K="10";  PACMANN_STEPS="3 5 10 15 20 25 30";   PACMANN_NEIGHB="2 4 8 16 24 32 40 48" ;;
-    *)  echo "run_pacmann.slurm: unknown PACMANN_GRID=$PACMANN_GRID" >&2; exit 1 ;;
+    g1)    PACMANN_K="10 100"; PACMANN_STEPS="5 10 15 20 25 30";     PACMANN_NEIGHB="8 16 24 32 40 48" ;;
+    g2)    PACMANN_K="10";     PACMANN_STEPS="1 3 5 10 15 20 25 30"; PACMANN_NEIGHB="2 4 8 16 24 32 40 48" ;;
+    g3|g4) PACMANN_K="10";     PACMANN_STEPS="3 5 10 15 20 25 30";   PACMANN_NEIGHB="2 4 8 16 24 32 40 48" ;;
+    g5)    PACMANN_K="10";     PACMANN_STEPS="3 5 10 15 20 25 30";   PACMANN_NEIGHB="4 8 16 24 32 40 48" ;;
+    *)     echo "run_pacmann.slurm: unknown PACMANN_GRID=$PACMANN_GRID" >&2; exit 1 ;;
 esac
 
 # g4: extra "steps:neighbours" configs per dataset (k 10) that fill the MRR@10 values the grid jumps over, so the
@@ -46,8 +48,8 @@ esac
 #   fever    0.25: 6:16 4:32 7:16 | 0.31-0.34: 8:16 6:24 4:40
 #   nq       0.25: 7:16 6:16 12:8 | 0.30: 8:16 4:40 4:48 17:8
 #   dbpedia-entity (g3 itself has 20 configs it never ran)  0.25-0.40: 5:12 7:8 5:20 7:16 | 0.53: 20:12
-pacmann_extra() {   # dataset -> "steps:neighbours ..." (g4 only)
-    [[ $PACMANN_GRID == g4 ]] || return 0
+pacmann_extra() {   # dataset -> "steps:neighbours ..." (g4/g5 only)
+    [[ $PACMANN_GRID == g4 || $PACMANN_GRID == g5 ]] || return 0
     case "$1" in
         scifact)        echo "4:4 5:3 6:4 7:4 8:4 9:4 12:4 13:4 4:8 4:16 8:8" ;;
         fever)          echo "6:16 4:32 7:16 8:16 6:24 4:40" ;;
@@ -67,9 +69,11 @@ NEIGHB_ARR=()
 #   PACMANN_DATASETS="msmarco-v2-100m msmarco-v2" sbatch --partition=bigmem --mem=1500G --array=... run_pacmann.slurm
 PACMANN_DATASETS="${PACMANN_DATASETS:-msmarco scifact}"
 for d in $PACMANN_DATASETS; do
+    neighb_list="$PACMANN_NEIGHB"
+    [[ "$PACMANN_GRID" == g5 && "$d" == scifact ]] && neighb_list="2 $PACMANN_NEIGHB"
     for k in $PACMANN_K; do
         for steps in $PACMANN_STEPS; do
-            for neighb in $PACMANN_NEIGHB; do
+            for neighb in $neighb_list; do
                 DATA_ARR+=("$d"); K_ARR+=("$k"); STEPS_ARR+=("$steps"); NEIGHB_ARR+=("$neighb")
             done
         done

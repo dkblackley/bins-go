@@ -3,7 +3,7 @@
 # datasets/prep_tree.sh (artifacts). Edit the lists here, both pick it up.
 #
 #   DATASET=msmarco|scifact|nq|dbpedia-entity|fever|hotpotqa|miracl-en|msmarco-v2[-25m|-50m|-100m]
-#   SWEEP=legacy|oat|grid|lowmrr|all   (default all = oat + grid + lowmrr)
+#   SWEEP=legacy|oat|grid|lowmrr|all|lean   (default all; run_me.sh uses lean when LEAN_GRID=1)
 #
 #   bash tree_sweep_grid.sh --count    number of run configs (for --array=0-N)
 #   bash tree_sweep_grid.sh --list     every run config
@@ -30,7 +30,9 @@
 #           (plotting/frozen_values.py, plot_fixed_mrr.py) find a tree config within +/- 0.01 of almost any MRR@10.
 #           oat/grid only lower one knob at a time, which left holes (scifact nothing below 0.22, fever
 #           0.01-0.08 / 0.21-0.26 / 0.30-0.32 / 0.39-0.41 / 0.50-0.53). See _lowmrr_grid. These folders are not in
-#           plotting/current_grid.txt, so only the fixed-MRR scripts load them.
+#   lean    (2026-12-15) per-dataset pruned sweep: drops B/r/s/q/L values that never appear on any Pareto
+#           frontier or Fixed-MRR/Recall/Fraction pick on that dataset across max/drop/bound, while keeping the
+#           anchor shape's low-MRR/Recall fills intact. Cuts 40-65% of configs and ~65-75% of Cuckoo shapes.
 
 source "$(dirname "${BASH_SOURCE[0]}")/slurm_common.sh"
 
@@ -108,6 +110,31 @@ _big_grid() {   # dataset max_q sweep
     if [[ $sweep == lowmrr || $sweep == all ]]; then
         _lowmrr_grid "$d" "$MQ"
     fi
+    if [[ $sweep == lean ]]; then
+        # Per-dataset lean grid: keep anchor (32,32,8) quality/latency OAT + lowmrr (without q=1,12 and L=800),
+        # keep only the 1-2 extra B OAT shapes needed for min client storage, and shrink the 6D shape grid to the
+        # active B x r x s values on each dataset.
+        case "$d" in
+            msmarco)
+                add_oat "$d" "$MQ" "$ANCHOR" B "32 64 128" ;;
+            *)
+                add_oat "$d" "$MQ" "$ANCHOR" B "32 64" ;;
+        esac
+        add_oat "$d" "$MQ" "$ANCHOR" L "1 4 16 32 64 100 400"
+        add_oat "$d" "$MQ" "$ANCHOR" q "2 3 4 6 8"
+        add_oat "$d" "$MQ" "$ANCHOR" c "1 4 16 32 64 128 256 400"
+        case "$d" in
+            nq)
+                add_pool_grid "$d" "$MQ" "8 32 64" "4 16 64" "2 8" "2 16 128 512" "2 8" "128 1024" ;;
+            msmarco)
+                add_pool_grid "$d" "$MQ" "8 32 64" "16 64"   "2 8" "2 16 128 512" "2 8" "128 1024" ;;
+            fever)
+                add_pool_grid "$d" "$MQ" "32 64"   "16 64"   "2 8" "2 16 128 512" "2 8" "128 1024" ;;
+            *)   # msmarco-v2-25m, msmarco-v2-50m, msmarco-v2, dbpedia-entity, ...
+                add_pool_grid "$d" "$MQ" "32 64"   "16 64"   "2 8" "16 128 512"   "8"   "128 1024" ;;
+        esac
+        _lowmrr_grid "$d" "$MQ" lean
+    fi
 }
 
 # Fills the MRR@10 range for the fixed-MRR comparisons: Cartesian q x L x c on the anchor shape (already built and
@@ -120,8 +147,8 @@ _big_grid() {   # dataset max_q sweep
 #     q1 L1 = 0.17 is the floor (B4 r4 s4 gives the same), and q 1-4 x L 1-10 x c 1-8 hits every 0.01 step from
 #     0.17 to 0.52 (the existing grid covers the rest).
 # msmarco-v2 (138M) is left out: every run there is costly and its oat/grid runs are not done yet.
-_lowmrr_grid() {   # dataset max_q
-    local d=$1 MQ=$2 q L c
+_lowmrr_grid() {   # dataset max_q [lean]
+    local d=$1 MQ=$2 mode=${3:-full} q L c q_list="1 2 3"
     if [[ $d == scifact ]]; then
         for q in 1 2 3 4; do for L in 1 2 3 5 10; do for c in 1 2 4 8; do
             add_cfg "$d" 16 8 4 "$L" "$q" "$c" "$MQ"
@@ -129,7 +156,8 @@ _lowmrr_grid() {   # dataset max_q
         return
     fi
     [[ $d == msmarco-v2 ]] && return
-    for q in 1 2 3; do for L in 1 2 3 4 6 8 12 16 24 32 48; do for c in 1 4 128; do
+    [[ $mode == lean ]] && q_list="2 3"   # q=1 has 0% Pareto/fixed-X value across all big datasets
+    for q in $q_list; do for L in 1 2 3 4 6 8 12 16 24 32 48; do for c in 1 4 128; do
         add_cfg "$d" 32 32 8 "$L" "$q" "$c" "$MQ"
     done; done; done
     for L in 2 3 6 8 12 24 48; do add_cfg "$d" 32 32 8 "$L" 4 128 "$MQ"; done
@@ -140,7 +168,7 @@ TREE_DATASETS="msmarco scifact nq dbpedia-entity fever hotpotqa miracl-en msmarc
 
 build_tree_grid() {
     local dataset=$1 sweep=${2:-all}
-    case $sweep in legacy|oat|grid|lowmrr|all) ;; *) echo "Unknown SWEEP: $sweep (legacy|oat|grid|lowmrr|all)" >&2; return 1 ;; esac
+    case $sweep in legacy|oat|grid|lowmrr|all|lean) ;; *) echo "Unknown SWEEP: $sweep (legacy|oat|grid|lowmrr|all|lean)" >&2; return 1 ;; esac
     case $dataset in
     msmarco)
         _big_grid msmarco 6980 "$sweep" ;;
@@ -165,6 +193,14 @@ build_tree_grid() {
         fi
         if [[ $sweep == lowmrr || $sweep == all ]]; then
             _lowmrr_grid scifact $MQ
+        fi
+        if [[ $sweep == lean ]]; then
+            add_oat scifact $MQ "$ANCHOR" B "16 32"
+            add_oat scifact $MQ "$ANCHOR" L "1 2 5 10 20 80"
+            add_oat scifact $MQ "$ANCHOR" q "1 2 3 4 8 16"
+            add_oat scifact $MQ "$ANCHOR" c "1 2 4 8 16 20 40"
+            add_pool_grid scifact $MQ "16 32" "4 16" "1 4 8" "1 10 30 100" "2 16" "16 64 256"
+            _lowmrr_grid scifact $MQ lean
         fi
         ;;
     *) echo "Unknown DATASET: $dataset (one of: $TREE_DATASETS)" >&2; return 1 ;;
