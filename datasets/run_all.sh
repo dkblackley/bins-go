@@ -284,23 +284,65 @@ submit_dataset() {
     fi
     EMBED_JOB="$embed"
 
+# True (return 0) if dataset $1 has at least one bins config still to run (no metadata.json and not queued).
+# Prevents bins-index from rebuilding an auto-cleaned Bluge index when every bins run is already finished.
+bins_has_todo() {
+    local d=$1 ds k bs dpb vec od
+    [[ -n "${FORCE:-}" ]] && return 0
+    load_queued
+    while read -r ds k bs dpb vec; do
+        [[ -n "$ds" ]] || continue
+        od=$(bins_out_dir "$ds" "$k" "$bs" "$dpb" "$vec")
+        [[ -s "$od/metadata.json" ]] && continue
+        is_queued bins "$ds" "$od" && continue
+        return 0
+    done < <({ BINS_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_bins_low.slurm --list-raw 2>/dev/null
+               BINS_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_bins_high.slurm --list-raw 2>/dev/null; })
+    return 1
+}
+
+# True (return 0) if dataset $1 has at least one tree config still to run (no metadata.json and not queued).
+tree_has_todo() {
+    local d=$1 _ ds B r s L q c od tag res="${RESULTS_DIR:-/scratch/${USER:-$(id -un)}/results}"
+    [[ -n "${FORCE:-}" ]] && return 0
+    load_queued
+    tag=$(tree_cuckoo_tag "$d")
+    while read -r _ ds B r s L q c; do
+        [[ -n "$ds" ]] || continue
+        B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
+        od="$res/${tag}tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10${BATCH_SFX}"
+        [[ -s "$od/metadata.json" ]] && continue
+        is_queued tree "$ds" "$od" && continue
+        return 0
+    done < <(DATASET="$d" SWEEP="${SWEEP:-all}" bash tree_sweep_grid.sh --list 2>/dev/null)
+    return 1
+}
+
     local tdb_miss="" bidx_miss=""
     if has tree-db && only_if_missing tree-db; then
-        tdb_miss=$(DATASET="$d" SWEEP="${SWEEP:-all}" bash tree_sweep_grid.sh --missing 2>/dev/null || true)
-        if [[ -z "$tdb_miss" ]]; then
-            echo "  tree-db  artifacts all there, not queued"
-        elif upstream_missing "$tdb_miss"; then
-            echo "  tree-db  NOT queued: $tdb_miss is missing, which comes from prep/embed (run those without SIMULATE)"
-            tdb_miss=""
+        if has tree && ! tree_has_todo "$d"; then
+            echo "  tree-db  skipped (all tree configs for $d are done or queued)"
+        else
+            tdb_miss=$(DATASET="$d" SWEEP="${SWEEP:-all}" bash tree_sweep_grid.sh --missing 2>/dev/null || true)
+            if [[ -z "$tdb_miss" ]]; then
+                echo "  tree-db  artifacts all there, not queued"
+            elif upstream_missing "$tdb_miss"; then
+                echo "  tree-db  NOT queued: $tdb_miss is missing, which comes from prep/embed (run those without SIMULATE)"
+                tdb_miss=""
+            fi
         fi
     fi
     if has bins-index && only_if_missing bins-index; then
-        bidx_miss=$(bins_missing "$d")
-        if [[ -z "$bidx_miss" ]]; then
-            echo "  bins-index already built, not queued"
-        elif upstream_missing "$bidx_miss"; then
-            echo "  bins-index NOT queued: $bidx_miss is missing, which comes from prep/embed (run those without SIMULATE)"
-            bidx_miss=""
+        if has bins && ! bins_has_todo "$d"; then
+            echo "  bins-index skipped (all bins configs for $d are done or queued)"
+        else
+            bidx_miss=$(bins_missing "$d")
+            if [[ -z "$bidx_miss" ]]; then
+                echo "  bins-index already built, not queued"
+            elif upstream_missing "$bidx_miss"; then
+                echo "  bins-index NOT queued: $bidx_miss is missing, which comes from prep/embed (run those without SIMULATE)"
+                bidx_miss=""
+            fi
         fi
     fi
 
@@ -362,7 +404,10 @@ submit_dataset() {
         fi
     fi
 
-    if has bins-index && { ! only_if_missing bins-index || [[ -n "$bidx_miss" ]]; }; then
+    if has bins-index && { ! only_if_missing bins-index || [[ -n "$bidx_miss" ]]; } && qj=$(job_queued "binsidx_$d$SFX") && [[ -n "$qj" ]]; then
+        binsidx=$qj
+        echo "  bins-index job $qj (binsidx_$d$SFX) is already queued or running: not queued again, bins waits for it"
+    elif has bins-index && { ! only_if_missing bins-index || [[ -n "$bidx_miss" ]]; }; then
         [[ -n "$bidx_miss" ]] && echo "  bins-index queued because $bidx_miss is missing"
         local big=()
         is_big "$d" && big=(--partition=bigmem --mem=500G)

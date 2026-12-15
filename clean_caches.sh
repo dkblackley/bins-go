@@ -4,13 +4,16 @@
 #   bash clean_caches.sh                 # dry run: what it would delete and how much (changes nothing)
 #   DO_IT=1 bash clean_caches.sh         # delete finished/unused caches
 #   FORCE=1 bash clean_caches.sh         # dry run: ALL program-built caches regardless of waiting configs
-#   FORCE=1 DO_IT=1 bash clean_caches.sh # delete ALL program-built caches (cuckoo_cache*, pac, temp_storage);
-#                                          NEVER touches results*, datasets/, data/, index_*, or indexes/
+#   FORCE=1 DO_IT=1 bash clean_caches.sh # delete ALL program-built caches (cuckoo_cache*, pac, temp_storage,
+#                                          and Bluge indexes $DATASETS_ROOT/index_*; all auto-rebuilt if needed)
+#   FORCE=1 INCLUDE_TREE_DB=1 ...        # also delete program-built tree artifacts data/*_tree (auto-rebuilt by tree-db);
+#                                          NEVER touches results*, datasets/<d>/ (corpora/embeddings/qrels), or data/scifact
 #   REAL=1 ...                           # judge "finished" by the real runs' results (default: the simulated ones)
-#   CLEAN_ONLY=tree ...                  # only the tree caches (sections 1 and 1b), not the PACMANN graph files
-#   CLEAN_SELF=<jobid>_<task> ...        # don't count this array task as queued/running (a tree job cleaning up as
+#   CLEAN_ONLY=tree|bins ...             # only tree Cuckoo caches (1/1b) or only bins Bluge indexes (3)
+#   CLEAN_SELF=<jobid>_<task> ...        # don't count this array task as queued/running (a tree/bins job cleaning up as
 #                                          it ends: its own config is finished, its metadata.json written)
-# Every tree job (run_tree_pir_old.slurm) runs it at its end with DO_IT=1 CLEAN_ONLY=tree, REAL=1 for a real run.
+# Every tree job (run_tree_pir_old.slurm) runs it at its end with DO_IT=1 CLEAN_ONLY=tree; every bins job
+# (run_bins_low/high.slurm) runs it at its end with DO_IT=1 CLEAN_ONLY=bins (deletes the Bluge index once done).
 #
 # 1. Tree Cuckoo cache, cuckoo_cache/<dataset>/<shape>/shared/ (one per B/r/s, every config of the shape mmaps it):
 #    deleted once EVERY config of that shape in the tree grid (tree_sweep_grid.sh --list, SWEEP=all) has a
@@ -38,6 +41,12 @@ source ./slurm_common.sh
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
 DO="${DO_IT:-}"
 FORCE="${FORCE:-0}"
+export LEAN_GRID="${LEAN_GRID:-1}"
+if [[ "$LEAN_GRID" == 1 ]]; then
+    export BINS_VECS="${BINS_VECS:-true false}"
+    export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
+    export SWEEP="${SWEEP:-lean}"
+fi
 PAC_DIR="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}"
 # BatchPIR modes being run (run_me.sh BATCH_MODES; slurm_common.sh PIR_BATCH_MODE): a tree shape's tables are only
 # finished when every one of these modes has the config's results (drop / bound folders end in _drop / _bound)
@@ -56,25 +65,35 @@ del() {   # del <path>: count it and delete it (DO_IT=1)
     return 0
 }
 
-# ---- FORCE=1: wipe ALL program-built runtime caches (cuckoo_cache, cuckoo_cache_abl, pac, temp_storage),
-#      regardless of waiting/queued configs or unfinished results. Never touches results*, datasets/, data/, indexes/.
+# ---- FORCE=1: wipe ALL program-built caches (cuckoo_cache, cuckoo_cache_abl, pac, temp_storage, Bluge index_*;
+#      plus data/*_tree when INCLUDE_TREE_DB=1), regardless of waiting/queued configs or unfinished results.
+#      NEVER touches results*, datasets/<d>/ (corpora/embeddings/qrels), or data/scifact.
 if [[ "$FORCE" == 1 ]]; then
     if command -v squeue >/dev/null 2>&1; then
         n_run=$(squeue -u "$USER" -h -t RUNNING 2>/dev/null | wc -l)
-        (( n_run > 0 )) && echo "   WARNING: $n_run job(s) are currently RUNNING in squeue (may be mmap'ing cuckoo_cache or temp_storage)"
+        (( n_run > 0 )) && echo "   WARNING: $n_run job(s) are currently RUNNING in squeue (may be reading caches or Bluge indexes)"
     fi
-    n_cc=0 n_abl=0 n_pac=0 n_tmp=0
-    for ddir in cuckoo_cache/*; do
-        [[ -e "$ddir" ]] || continue
-        echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
-        del "$ddir"; n_cc=$((n_cc + 1))
-    done
-    for ddir in cuckoo_cache_abl/*; do
-        [[ -e "$ddir" ]] || continue
-        echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
-        del "$ddir"; n_abl=$((n_abl + 1))
-    done
-    if [[ "${CLEAN_ONLY:-}" != tree ]]; then
+    n_cc=0 n_abl=0 n_pac=0 n_tmp=0 n_idx=0 n_tdb=0
+    if [[ "${CLEAN_ONLY:-}" != bins ]]; then
+        for ddir in cuckoo_cache/*; do
+            [[ -e "$ddir" ]] || continue
+            echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
+            del "$ddir"; n_cc=$((n_cc + 1))
+        done
+        for ddir in cuckoo_cache_abl/*; do
+            [[ -e "$ddir" ]] || continue
+            echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
+            del "$ddir"; n_abl=$((n_abl + 1))
+        done
+        if [[ "${INCLUDE_TREE_DB:-0}" == 1 ]]; then
+            for ddir in data/*_tree; do
+                [[ -d "$ddir" ]] || continue
+                echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $ddir"
+                del "$ddir"; n_tdb=$((n_tdb + 1))
+            done
+        fi
+    fi
+    if [[ "${CLEAN_ONLY:-}" != tree && "${CLEAN_ONLY:-}" != bins ]]; then
         if [[ -d "$PAC_DIR" ]]; then
             for f in "$PAC_DIR"/*; do
                 [[ -e "$f" ]] || continue
@@ -88,10 +107,20 @@ if [[ "$FORCE" == 1 ]]; then
             done
         fi
     fi
+    if [[ "${CLEAN_ONLY:-}" != tree ]]; then
+        local_ds="${DATASETS_ROOT:-../datasets}"
+        for idir in "$local_ds"/index_*; do
+            [[ -d "$idir" ]] || continue
+            [[ "$(basename "$idir")" == *.pre-stemming-backup ]] && continue
+            echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $idir"
+            del "$idir"; n_idx=$((n_idx + 1))
+        done
+    fi
     verb=$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")
-    printf '   FORCE summary: cuckoo_cache=%d, cuckoo_cache_abl=%d, pac=%d, temp_storage=%d (%s)\n' \
-        "$n_cc" "$n_abl" "$n_pac" "$n_tmp" "$verb"
+    printf '   FORCE summary: cuckoo_cache=%d, cuckoo_cache_abl=%d, bluge_idx=%d, pac=%d, temp_storage=%d, tree_db=%d (%s)\n' \
+        "$n_cc" "$n_abl" "$n_idx" "$n_pac" "$n_tmp" "$n_tdb" "$verb"
     printf '   %s %d GB\n' "$([[ -n "$DO" ]] && echo freed || echo "would free")" $(( kb_total / 1048576 ))
+    [[ "${INCLUDE_TREE_DB:-0}" == 1 ]] || echo "   (tip: add INCLUDE_TREE_DB=1 to also delete program-built data/*_tree artifacts)"
     [[ -n "$DO" ]] || echo "   (dry run: FORCE=1 DO_IT=1 bash clean_caches.sh deletes them)"
     exit 0
 fi
@@ -99,17 +128,22 @@ fi
 command -v squeue >/dev/null || { echo "   no squeue here, caches not checked"; exit 0; }
 
 # folders queued jobs of this mode will write (compared by folder name) and method|dataset pairs we can't map
-declare -A QNAME=() QBLOCK=() PACRUN=()
+declare -A QNAME=() QBLOCK=() PACRUN=() BIDXRUN=()
 while IFS=$'\t' read -r a b c _; do
     if [[ "$a" == "?" ]]; then QBLOCK["$b|$c"]=1
     elif [[ -n "$a" && ( -z "${CLEAN_SELF:-}" || "$b" != "$CLEAN_SELF" ) ]]; then QNAME["$(basename "$a")"]=1; fi
 done < <(RESULTS_DIR=/x SIMULATE=0 queued_dirs 2>/dev/null; RESULTS_DIR=/x SIMULATE=1 queued_dirs 2>/dev/null)
-# every running pacmann job counts, simulated or real: the caches are shared by both kinds
+# every running pacmann job and every queued/running bins-index job counts (simulated or real)
 while read -r name; do d=${name#pacmann_}; PACRUN["${d%%_*}"]=1; done \
     < <(squeue -u "$USER" -h -t RUNNING -o %j 2>/dev/null | grep '^pacmann_' | sort -u)
+while read -r name; do d=${name#binsidx_}; d=${d%_sim}; d=${d%_drop}; d=${d%_bound}; BIDXRUN["$d"]=1; done \
+    < <(squeue -u "$USER" -h -o %j 2>/dev/null | grep '^binsidx_' | sort -u)
 
 # ---- 1. tree Cuckoo cache
 n_del=0 n_keep=0
+if [[ "${CLEAN_ONLY:-}" == bins ]]; then
+    echo "   tree Cuckoo cache: not checked (CLEAN_ONLY=bins)"
+else
 for ddir in cuckoo_cache/*/; do
     [[ -d "$ddir" ]] || continue
     cname=$(basename "$ddir"); d=${cname%_original}
@@ -195,11 +229,12 @@ for ddir in cuckoo_cache_abl/*/; do
 done
 printf '   tree ablation Cuckoo cache: %d shapes %s, %d kept (configs still to run)\n' "$a_del" \
     "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$a_keep"
+fi
 
 # ---- 2. PACMANN graph files
 p_del=0 p_keep=0
-if [[ "${CLEAN_ONLY:-}" == tree ]]; then
-    echo "   PACMANN graph files: not checked (CLEAN_ONLY=tree)"
+if [[ "${CLEAN_ONLY:-}" == tree || "${CLEAN_ONLY:-}" == bins ]]; then
+    echo "   PACMANN graph files: not checked (CLEAN_ONLY=$CLEAN_ONLY)"
 elif [[ -d "$PAC_DIR" ]]; then
     now=$(date +%s)
     for f in "$PAC_DIR"/*_neigh*_step*_k*; do
@@ -214,7 +249,49 @@ elif [[ -d "$PAC_DIR" ]]; then
         del "$f"; p_del=$((p_del + 1))
     done
 fi
-[[ "${CLEAN_ONLY:-}" == tree ]] || printf '   PACMANN graph files (%s): %d %s, %d kept (their job is queued or running)\n' "$PAC_DIR" "$p_del" \
+[[ "${CLEAN_ONLY:-}" == tree || "${CLEAN_ONLY:-}" == bins ]] || printf '   PACMANN graph files (%s): %d %s, %d kept (their job is queued or running)\n' "$PAC_DIR" "$p_del" \
     "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$p_keep"
+
+# ---- 3. Bins Bluge indexes ($DATASETS_ROOT/index_*): only bins reads them, and datasets/run_all.sh auto-rebuilds
+#         them via bins-index whenever any bins config still needs to run. Delete once every bins config of that
+#         dataset is finished and no bins / binsidx job for it is queued or running.
+b_del=0 b_keep=0
+if [[ "${CLEAN_ONLY:-}" == tree ]]; then
+    echo "   bins Bluge indexes: not checked (CLEAN_ONLY=tree)"
+else
+    ds_root="${DATASETS_ROOT:-../datasets}"
+    for idir in "$ds_root"/index_*; do
+        [[ -d "$idir" ]] || continue
+        base=$(basename "$idir")
+        [[ "$base" == *.pre-stemming-backup ]] && continue
+        case "$base" in
+            index_marco)      d=msmarco ;;
+            index_trec_covid) d=trec-covid ;;
+            *)                d=${base#index_} ;;
+        esac
+        if [[ -n "${QBLOCK["bins|$d"]:-}" || -n "${BIDXRUN[$d]:-}" ]]; then
+            b_keep=$((b_keep + 1)); continue
+        fi
+        need=0
+        while read -r ds k bs dpb vec; do
+            [[ -n "$ds" ]] || continue
+            # strip BATCH_SFX from bins_out_dir so missing_any_mode / queued_any_mode check every active mode
+            od=$(BATCH_SFX="" RESULTS_DIR="$RES" bins_out_dir "$ds" "$k" "$bs" "$dpb" "$vec")
+            bname=$(basename "$od")
+            if queued_any_mode "$bname" || missing_any_mode "$od"; then
+                need=1; break
+            fi
+        done < <({ BINS_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_bins_low.slurm --list-raw 2>/dev/null
+                   BINS_DATASETS="$d" SLURM_SUBMIT_DIR="$PWD" bash run_bins_high.slurm --list-raw 2>/dev/null; })
+        if (( need )); then
+            b_keep=$((b_keep + 1))
+        else
+            echo "   $idir: every bins config of $d is finished"
+            del "$idir"; b_del=$((b_del + 1))
+        fi
+    done
+    printf '   bins Bluge indexes: %d %s, %d kept (configs still to run)\n' "$b_del" \
+        "$([[ -n "$DO" ]] && echo deleted || echo "would be deleted")" "$b_keep"
+fi
 printf '   %s %d GB\n' "$([[ -n "$DO" ]] && echo freed || echo "would free")" $(( kb_total / 1048576 ))
 [[ -n "$DO" ]] || echo "   (dry run: DO_IT=1 bash clean_caches.sh deletes them)"
