@@ -419,7 +419,7 @@ clean_caches_at_end() {
     local real=1; [[ "${SIMULATE:-0}" == 1 ]] && real=0
     echo "== clean_caches.sh (REAL=$real, bins Bluge index only)"
     ( flock -w 300 9 || { echo "   another job is cleaning the caches, skipped"; exit 0; }
-      REAL=$real DO_IT=1 CLEAN_ONLY=bins CLEAN_SELF="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-x}}_${SLURM_ARRAY_TASK_ID:-0}" \
+      FORCE=0 REAL=$real DO_IT=1 CLEAN_ONLY=bins CLEAN_SELF="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-x}}_${SLURM_ARRAY_TASK_ID:-0}" \
           DATASETS_ROOT="${DATASET_DIR}" RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results}" \
           bash "${SLURM_SUBMIT_DIR:-$PWD}/clean_caches.sh"
     ) 9>"${SLURM_SUBMIT_DIR:-$PWD}/logs/.clean_caches.lock" || echo "   clean_caches.sh failed (ignored)"

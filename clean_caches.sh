@@ -109,9 +109,19 @@ if [[ "$FORCE" == 1 ]]; then
     fi
     if [[ "${CLEAN_ONLY:-}" != tree ]]; then
         local_ds="${DATASETS_ROOT:-../datasets}"
+        # never pull an index (or its .tmp build dir) out from under a queued/running bins-index job: the build mmaps
+        # its segments and dies with SIGBUS (msmarco-v2-25m, 2026-12-15)
+        declare -A FBIDX=()
+        while read -r name; do d=${name#binsidx_}; d=${d%_sim}; d=${d%_drop}; d=${d%_bound}; FBIDX["$d"]=1; done \
+            < <(command -v squeue >/dev/null && squeue -u "$USER" -h -o %j 2>/dev/null | grep '^binsidx_' | sort -u)
         for idir in "$local_ds"/index_*; do
             [[ -d "$idir" ]] || continue
             [[ "$(basename "$idir")" == *.pre-stemming-backup ]] && continue
+            fd=$(basename "$idir"); fd=${fd#index_}; fd=${fd%.tmp}
+            [[ $fd == marco ]] && fd=msmarco; [[ $fd == trec_covid ]] && fd=trec-covid
+            if [[ -n "${FBIDX[$fd]:-}" ]]; then
+                echo "   FORCE keeping: $idir (bins-index job for $fd is queued or running)"; continue
+            fi
             echo "   FORCE $([[ -n "$DO" ]] && echo deleting || echo "would delete"): $idir"
             del "$idir"; n_idx=$((n_idx + 1))
         done

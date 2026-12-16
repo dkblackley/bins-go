@@ -171,7 +171,8 @@ main() {
     # ---- 4b. caches nothing will use again: tree Cuckoo shapes whose every config has results, PACMANN graph files
     #      of configs not queued (pir_app never reads them back). After the resubmit, so the new jobs count as users.
     echo "== caches (clean_caches.sh)"
-    if [[ -n "${DRY_RUN:-}" ]]; then bash clean_caches.sh; else DO_IT=1 bash clean_caches.sh; fi
+    # FORCE=0: a FORCE=1 meant for run_all.sh (re-plan finished configs) must not turn this into a full wipe
+    if [[ -n "${DRY_RUN:-}" ]]; then FORCE=0 bash clean_caches.sh; else FORCE=0 DO_IT=1 bash clean_caches.sh; fi
 
     # ---- 5. since
     if [[ -z "${DRY_RUN:-}" ]]; then
