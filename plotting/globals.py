@@ -265,7 +265,7 @@ MRR_FROM_PRE_RERANK = {'coeus', 'tiptoe'}
 # the six datasets of the rebuttal / camera-ready figures (rebuttal_final.py, plot_best_mrr.py, the cost grids)
 REBUTTAL_DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m']
 # every dataset run_me.sh / check_runs.sh cover (the rebuttal tables use these)
-ALL_DATASETS = ['scifact', 'msmarco', 'nq', 'fever', 'dbpedia-entity', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
+ALL_DATASETS = ['scifact', 'msmarco', 'nq', 'fever', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']   # dbpedia-entity dropped 2026-12-16
 NEW_DATASETS = ['nq', 'fever', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
 # Named groups for DATASETS below
 DATASET_GROUPS = {'paper': ['msmarco', 'scifact'], 'new': NEW_DATASETS, 'all': ALL_DATASETS,

@@ -1,8 +1,8 @@
 #!/bin/bash
 # run_me.sh: run this after every fix. It never deletes results.
 #
-#   bash run_me.sh                       # scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m
-#                                        # msmarco-v2, bins + pacmann + tree, SIMULATED low-RAM runs (SIMULATE=1
+#   bash run_me.sh                       # scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m
+#                                        # msmarco-v2 (dbpedia-entity only if named), bins + pacmann + tree, SIMULATED low-RAM runs (SIMULATE=1
 #                                        # NORAM=1, what run_sim_noram.sh submits); the default since 2026-11-10
 #   REAL=1 bash run_me.sh                # real runs (hints, server timings): hundreds of GB and hours each. Also the
 #                                        # REAL Tiptoe protocol and Coeus with its opt2 server time (stages tiptoe coeus,
@@ -12,12 +12,16 @@
 #   STAGES="bins tree" bash run_me.sh    # only some methods
 #   BATCH_MODES=max bash run_me.sh       # override BatchPIR mode (default: drop only; max / bound still supported)
 #   BATCH_MODE_DATASETS="scifact nq" bash run_me.sh   # limit drop/bound to some datasets (default: all)
-#   LEAN_GRID=0 bash run_me.sh           # full legacy sweep (default LEAN_GRID=1: per-dataset pruned grids)
+#   LEAN_GRID=1 bash run_me.sh           # per-dataset pruned grids (default LEAN_GRID=union: one grid for all)
+#   LEAN_GRID=0 bash run_me.sh           # full legacy sweep
 #
-# Per-dataset lean grid (LEAN_GRID=1, default since 2026-12-15): drops parameter values that never appear on any
-# Pareto frontier or Fixed-MRR/Recall/Storage/Fraction pick on that dataset (bins: run_bins_*.slurm LEAN_GRID=1,
-# no text/maxterms, skips cells with client storage > EMBED_DB_MB; tree: SWEEP=lean; pacmann: PACMANN_GRID=g5).
-# Functionally reproduces the full paper sweep while cutting ~50-65% of jobs. Set LEAN_GRID=0 for the full sweep.
+# Union grid (LEAN_GRID=union, default since 2026-12-16): the same grid on every dataset, the union of the per-dataset
+# lean values (bins: run_bins_*.slurm LEAN_GRID=union, no text/maxterms, skips cells with client storage >
+# EMBED_DB_MB, scifact keeps its own vec0 sweep as an extra; tree: SWEEP=union, lowmrr fill on msmarco-v2 too;
+# pacmann: PACMANN_GRID=g6). Every lean config is in it, so lean results are reused.
+# Per-dataset lean grid (LEAN_GRID=1, 2026-12-15): drops parameter values that never appear on any Pareto frontier
+# or Fixed-MRR/Recall/Storage/Fraction pick on that dataset (tree: SWEEP=lean; pacmann: PACMANN_GRID=g5).
+# LEAN_GRID=0 for the full legacy sweep.
 #
 # BatchPIR modes (BATCH_MODES, pianopir/constant_work.go; slurm_common.sh PIR_BATCH_MODE): default is drop only
 # (folders end in _drop, matching PACMANN's constant-work partial batch retrieval; old max runs stay untouched with
@@ -57,14 +61,17 @@ main() {
     else
         export SIMULATE=1 NORAM="${NORAM:-1}"
     fi
-    # Per-dataset lean grid by default (LEAN_GRID=0 restores the full legacy sweep). Any explicit caller override
-    # of BINS_VECS, MAXTERMS_DATASETS, SWEEP or PACMANN_GRID still wins.
-    export LEAN_GRID="${LEAN_GRID:-1}"
-    if [[ "$LEAN_GRID" == 1 ]]; then
+    # Union grid by default (LEAN_GRID=1: per-dataset lean grids, LEAN_GRID=0: the full legacy sweep). Any explicit
+    # caller override of BINS_VECS, MAXTERMS_DATASETS, SWEEP or PACMANN_GRID still wins.
+    export LEAN_GRID="${LEAN_GRID:-union}"
+    if [[ "$LEAN_GRID" == 1 || "$LEAN_GRID" == union ]]; then
         export BINS_VECS="${BINS_VECS:-true false}"
         export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
-        export SWEEP="${SWEEP:-lean}"
-        export PACMANN_GRID="${PACMANN_GRID:-g5}"
+        if [[ "$LEAN_GRID" == union ]]; then
+            export SWEEP="${SWEEP:-union}" PACMANN_GRID="${PACMANN_GRID:-g6}"
+        else
+            export SWEEP="${SWEEP:-lean}" PACMANN_GRID="${PACMANN_GRID:-g5}"
+        fi
     fi
     local self; self=$(readlink -f "$0")
     cd "$(dirname "$self")"
@@ -90,7 +97,7 @@ main() {
     mkdir -p logs/run_me logs/check
     exec > >(tee -a "logs/run_me/$ts.log") 2>&1
     local started; started=$(date +%FT%T)
-    local datasets="${*:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
+    local datasets="${*:-scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
     local stages="${STAGES:-bins pacmann tree}"
     local modes="${BATCH_MODES:-drop}"
     export BATCH_MODES="$modes"   # clean_caches.sh (here and at the end of every tree job) keeps tables until all are done
@@ -99,6 +106,7 @@ main() {
     [[ "$SIMULATE" == 1 ]] && mode="simulated$([[ "$NORAM" == 1 ]] && echo ", low-RAM (-noram)") (REAL=1 for real runs)"
     local grid_desc="full legacy (LEAN_GRID=0)"
     [[ "$LEAN_GRID" == 1 ]] && grid_desc="lean per-dataset (SWEEP=$SWEEP, PACMANN_GRID=$PACMANN_GRID, BINS_VECS='$BINS_VECS'; LEAN_GRID=0 for full)"
+    [[ "$LEAN_GRID" == union ]] && grid_desc="union, same on every dataset (SWEEP=$SWEEP, PACMANN_GRID=$PACMANN_GRID, BINS_VECS='$BINS_VECS'; LEAN_GRID=1 per-dataset, 0 full)"
     echo "run_me.sh $started  datasets: $datasets  stages: $stages${DRY_RUN:+  (DRY_RUN: nothing is submitted)}"
     echo "   mode: $mode, BatchPIR modes: $modes"
     echo "   grid: $grid_desc"

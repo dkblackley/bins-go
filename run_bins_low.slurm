@@ -81,12 +81,16 @@ tier_of() {
     fi
 }
 
-# Lean per-dataset grid (LEAN_GRID=1, set by run_me.sh since 2026-12-15): removes parameter values that never
+# Lean per-dataset grid (LEAN_GRID=1, 2026-12-15): removes parameter values that never
 # appear on any Pareto frontier or Fixed-MRR/Recall/Storage/Fraction pick on that dataset (across max/drop/bound),
 # skips text/maxterms (off by default in plotting/globals.py), and skips (vec, bs, dpb) cells whose client hint
 # exceeds EMBED_DB_MB (dropped by load_results.py FILTER_CLIENT_STORAGE=1). LEAN_GRID=0 keeps the full legacy grid.
+# Union grid (LEAN_GRID=union, set by run_me.sh since 2026-12-16): one grid for every dataset, the union of the
+# per-dataset lean values (dbpedia-entity's left out), still without text/maxterms and with the EMBED_DB_MB skip.
 LEAN_GRID="${LEAN_GRID:-0}"
+lean_on() { [[ "$LEAN_GRID" == 1 || "$LEAN_GRID" == union ]]; }
 bins_lean_bs() {
+    [[ "$LEAN_GRID" == union ]] && { echo "1000 10000 100000 500000 1000000 5000000 10000000 20000000 50000000"; return; }
     case "$1" in
         scifact)        echo "1000 10000 100000 500000 1000000 10000000" ;;
         nq|msmarco|fever) echo "100000 500000 1000000 5000000 10000000" ;;
@@ -97,6 +101,7 @@ bins_lean_bs() {
     esac
 }
 bins_lean_dpb() {
+    [[ "$LEAN_GRID" == union ]] && { echo "${DPB_LIST[*]}"; return; }
     case "$1" in
         scifact)        echo "10 25 50 100 250" ;;
         nq|msmarco|fever) echo "10 25 50 100 250 500 1000" ;;
@@ -127,7 +132,7 @@ add_bins_ablations() {
 
     local sizes=("${BS_LIST[@]}")
     local dpbs=("${DPB_LIST[@]}")
-    if [[ "$LEAN_GRID" == 1 ]]; then
+    if lean_on; then
         read -ra sizes <<< "$(bins_lean_bs "$d")"
         read -ra dpbs <<< "$(bins_lean_dpb "$d")"
     else
@@ -141,7 +146,7 @@ add_bins_ablations() {
                     [[ "$(tier_of "$d" "$k" "$bs" "$dpb" "$vec")" == "$TIER" ]] || continue
                     # 25M-138M docs: fewer than 100k bins can only hold a tiny fraction of the corpus, skip them
                     [[ ( "$d" == msmarco-v2* || "$d" == miracl-en ) && "$bs" -lt 100000 ]] && continue
-                    [[ "$LEAN_GRID" == 1 ]] && bins_exceeds_embed_db "$d" "$vec" "$bs" "$dpb" && continue
+                    lean_on && bins_exceeds_embed_db "$d" "$vec" "$bs" "$dpb" && continue
                     DATA_ARR+=("$d"); K_ARR+=("$k"); BS_ARR+=("$bs"); DPB_ARR+=("$dpb"); VEC_ARR+=("$vec")
                 done
             done
@@ -157,7 +162,7 @@ add_bins_ablations() {
 BINS_DATASETS="${BINS_DATASETS:-msmarco scifact}"
 # Layouts: true = 1 DB of embeddings (vec1), false = ID DB + embedding DB (vec0), text = 1 DB of compressed doc
 # text with a client BM25 re-rank (-text, bins/TEXT.md; needs no embeddings). E.g. BINS_VECS=text for text only.
-if [[ "$LEAN_GRID" == 1 ]]; then
+if lean_on; then
     BINS_VECS="${BINS_VECS:-true false}"
 else
     BINS_VECS="${BINS_VECS:-true false text}"
@@ -187,17 +192,19 @@ done
 #                   batches and many rounds where a 1,800-config local sweep found its smallest hints (batch 4 x 30
 #                   rounds with ID batch 2 led its frontier); bs 1M is left out (its ID hint alone is 13-233 MB,
 #                   PACMANN's whole hint 12 MB): VEC0_SCIFACT_<VB|VR|IB|BS|DPB|K>
+#   LEAN_GRID=union every dataset (scifact too) gets the same sweep, bs 100k 1M 10M x every dpb x batch 10 / 50 /
+#                   100 / 2500 x rounds 1 / 3 / 10 / 30, ID batch 24; scifact keeps its own sweep above as well
 # VEC0_SWEEP_DATASETS="" turns the sweep off; e.g. VEC0_SWEEP_DATASETS="msmarco scifact" limits it.
 VEC0_SWEEP_DATASETS="${VEC0_SWEEP_DATASETS-all}"
 VEC0_SWEEP_MAX_TERMS="${VEC0_SWEEP_MAX_TERMS:-8}"
 vec0_sweep_param() {   # dataset key -> its values (VEC0_SCIFACT_<key> for scifact, VEC0_SWEEP_<key> otherwise)
     local d=$1 key=$2 v def
-    if [[ "$d" == scifact ]]; then
+    if [[ "$d" == scifact && "${VEC0_FAMILY:-}" != common ]]; then
         v="VEC0_SCIFACT_$key"
         case $key in
             K)   def="10" ;;
-            BS)  def=$([[ "$LEAN_GRID" == 1 ]] && echo "1000 10000 100000" || echo "100 1000 10000 100000") ;;
-            DPB) def=$([[ "$LEAN_GRID" == 1 ]] && bins_lean_dpb "$d" || echo "${DPB_LIST[*]}") ;;
+            BS)  def=$(lean_on && echo "1000 10000 100000" || echo "100 1000 10000 100000") ;;
+            DPB) def=$(lean_on && LEAN_GRID=1 bins_lean_dpb "$d" || echo "${DPB_LIST[*]}") ;;   # its own lean dpbs, also in union
             VB)  def="4 16 50" ;;
             VR)  def="3 10 30" ;;
             IB)  def="2" ;;
@@ -208,7 +215,7 @@ vec0_sweep_param() {   # dataset key -> its values (VEC0_SCIFACT_<key> for scifa
         case $key in
             K)   def="10" ;;
             BS)  if [[ "$LEAN_GRID" == 1 && "$d" == msmarco-v2* ]]; then def="1000000 10000000"; else def="100000 1000000 10000000"; fi ;;
-            DPB) def=$([[ "$LEAN_GRID" == 1 ]] && bins_lean_dpb "$d" || echo "${DPB_LIST[*]}") ;;
+            DPB) def=$(lean_on && bins_lean_dpb "$d" || echo "${DPB_LIST[*]}") ;;
             VB)  def="10 50 100 2500" ;;
             VR)  if [[ "$LEAN_GRID" == 1 && "$d" == msmarco-v2-50m ]]; then def="1 3 30"; else def="1 3 10 30"; fi ;;
             IB)  def="24" ;;
@@ -222,7 +229,7 @@ add_vec0_sweep() {
     for k in $(vec0_sweep_param "$d" K); do for bs in $(vec0_sweep_param "$d" BS); do
         [[ ( "$d" == msmarco-v2* || "$d" == miracl-en ) && "$bs" -lt 100000 ]] && continue   # as in the grid
         for dpb in $(vec0_sweep_param "$d" DPB); do
-            [[ "$LEAN_GRID" == 1 ]] && bins_exceeds_embed_db "$d" sweep "$bs" "$dpb" && continue
+            lean_on && bins_exceeds_embed_db "$d" sweep "$bs" "$dpb" && continue
             cap=$(( VEC0_SWEEP_MAX_TERMS * dpb ))
             for ib in $(vec0_sweep_param "$d" IB); do for vb in $(vec0_sweep_param "$d" VB); do for vr in $(vec0_sweep_param "$d" VR); do
                 (( vb <= cap && vb * (vr - 1) < cap )) || continue
@@ -235,7 +242,10 @@ add_vec0_sweep() {
 }
 if [[ " $BINS_VECS " == *" false "* ]]; then
     for d in $BINS_DATASETS; do
-        [[ "$VEC0_SWEEP_DATASETS" == all || " $VEC0_SWEEP_DATASETS " == *" $d "* ]] && add_vec0_sweep "$d"
+        [[ "$VEC0_SWEEP_DATASETS" == all || " $VEC0_SWEEP_DATASETS " == *" $d "* ]] || continue
+        add_vec0_sweep "$d"
+        # union grid: scifact also gets the sweep every other dataset runs (its own one above stays too)
+        [[ "$LEAN_GRID" == union && "$d" == scifact ]] && VEC0_FAMILY=common add_vec0_sweep "$d"
     done
 fi
 
@@ -247,7 +257,7 @@ fi
 # bins_vec0_<dataset>_k10_bs<BS>_dpb<DPB>_vb<B>_vr<R>_ib<I>_mt<N> (plotting skips _mt runs unless INCLUDE_MAXTERMS=1;
 # plotting/query_terms_table.py reads them). MAXTERMS_DATASETS="" turns it off; MAXTERMS_BASE_<dataset>="bs dpb"
 # (dataset with - as _), MAXTERMS_LIST, MAXTERMS_VB, MAXTERMS_VR, MAXTERMS_IB override.
-if [[ "$LEAN_GRID" == 1 ]]; then
+if lean_on; then
     MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
 else
     MAXTERMS_DATASETS="${MAXTERMS_DATASETS-all}"

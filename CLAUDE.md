@@ -59,11 +59,16 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 
 ## Where to change what
 - **Bins grid**: `BS_LIST` / `DPB_LIST` / `BINS_VECS` near the top of `run_bins_high.slurm` **and**
-  `run_bins_low.slurm` (keep them identical). The vec0 sweep is `vec0_sweep_param`. With `LEAN_GRID=1` (default in
-  `run_me.sh` / `check_runs.sh` since 2026-12-15; `LEAN_GRID=0` for full legacy grid), per-dataset `bins_lean_bs` /
-  `bins_lean_dpb` / `bins_exceeds_embed_db` drop unused params, `text`, `maxterms`, and cells over `EMBED_DB_MB`.
-- **Tree grid**: `tree_sweep_grid.sh` (B r s L q c). `SWEEP=legacy|oat|grid|lowmrr|all|lean` (`lean` is default via
-  `run_me.sh` `LEAN_GRID=1`: per-dataset active shapes + anchor `lowmrr` without `q=1`). `lowmrr` holds extra
+  `run_bins_low.slurm` (keep them identical). The vec0 sweep is `vec0_sweep_param`. `LEAN_GRID` (in `run_me.sh`,
+  `check_runs.sh`, `clean_caches.sh`) picks the grid of every method: `union` (default since 2026-12-16) is one grid
+  for every dataset, the union of the per-dataset lean values; `1` is the per-dataset lean grid (`bins_lean_bs` /
+  `bins_lean_dpb`); `0` the full legacy grid. `union` and `1` drop `text`, `maxterms`, and cells over `EMBED_DB_MB`
+  (`bins_exceeds_embed_db`); in `union`, scifact keeps its own vec0 sweep as an extra.
+- **Datasets**: the defaults are scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m msmarco-v2. dbpedia-entity
+  was dropped on 2026-12-16 (still runs when named).
+- **Tree grid**: `tree_sweep_grid.sh` (B r s L q c). `SWEEP=legacy|oat|grid|lowmrr|all|lean|union` (`union` is default via
+  `run_me.sh` `LEAN_GRID=union`: the lean values of every big dataset together, lowmrr on msmarco-v2 too; `lean`:
+  per-dataset active shapes + anchor `lowmrr` without `q=1`). `lowmrr` holds extra
   configs only for the fixed-MRR plots. `c` is clamped to `L*B/s`. `--count` / `--list` / `--mem` inspect it.
   `tree/SWEEP.md` explains it. MRR knobs: q > L > c, while B/r/s barely matter.
 - **Tree doc order**: `tree_main_order` (`slurm_common.sh`). The default is k-means on generic-layout datasets (since
@@ -71,7 +76,7 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
   order. scifact keeps the collaborator's order (README 4.2).
 - **Tree ablation** (reviewer item 4): `tree_ablation_grid.sh` (variants, sweep), stages `tree-abl-db` / `tree-abl`,
   folders `treeabl_<variant>_...`, table `plotting/tree_ablation_table.py` (README 5.5b).
-- **PACMANN grid**: a `case` in `run_pacmann.slurm` (`PACMANN_GRID`, `g4` legacy / `g5` lean via `LEAN_GRID=1`; old grids are kept so queued
+- **PACMANN grid**: a `case` in `run_pacmann.slurm` (`PACMANN_GRID`, `g4` legacy / `g5` lean via `LEAN_GRID=1` / `g6` union via `LEAN_GRID=union`, the default; old grids are kept so queued
   jobs can still be decoded).
 - **New dataset**: `GetDatasets` in `main.go` (only if the layout isn't generic), `baselines/common.py`
   `DATASETS`, `DATASET_EMBEDS` in `baselines/tiptoe/preprocess_tiptoe.py`, and `DATASET_SIZES` in `slurm_common.sh`

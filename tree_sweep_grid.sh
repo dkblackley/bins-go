@@ -3,7 +3,7 @@
 # datasets/prep_tree.sh (artifacts). Edit the lists here, both pick it up.
 #
 #   DATASET=msmarco|scifact|nq|dbpedia-entity|fever|hotpotqa|miracl-en|msmarco-v2[-25m|-50m|-100m]
-#   SWEEP=legacy|oat|grid|lowmrr|all|lean   (default all; run_me.sh uses lean when LEAN_GRID=1)
+#   SWEEP=legacy|oat|grid|lowmrr|all|lean|union   (default all; run_me.sh uses union, LEAN_GRID=union, since 2026-12-16)
 #
 #   bash tree_sweep_grid.sh --count    number of run configs (for --array=0-N)
 #   bash tree_sweep_grid.sh --list     every run config
@@ -33,6 +33,9 @@
 #   lean    (2026-12-15) per-dataset pruned sweep: drops B/r/s/q/L values that never appear on any Pareto
 #           frontier or Fixed-MRR/Recall/Fraction pick on that dataset across max/drop/bound, while keeping the
 #           anchor shape's low-MRR/Recall fills intact. Cuts 40-65% of configs and ~65-75% of Cuckoo shapes.
+#   union   (2026-12-16) one grid for every big dataset: the union of the lean values (dbpedia-entity's left out),
+#           B OAT 32 64 128, pool grid B 8 32 64 x r 4 16 64 x s 2 8 x L 2 16 128 512 x q 2 8 x P 128 1024, and the
+#           lean lowmrr fill, msmarco-v2 included. scifact (own anchor, 5k docs) keeps its lean grid.
 
 source "$(dirname "${BASH_SOURCE[0]}")/slurm_common.sh"
 
@@ -110,6 +113,14 @@ _big_grid() {   # dataset max_q sweep
     if [[ $sweep == lowmrr || $sweep == all ]]; then
         _lowmrr_grid "$d" "$MQ"
     fi
+    if [[ $sweep == union ]]; then
+        add_oat "$d" "$MQ" "$ANCHOR" B "32 64 128"
+        add_oat "$d" "$MQ" "$ANCHOR" L "1 4 16 32 64 100 400"
+        add_oat "$d" "$MQ" "$ANCHOR" q "2 3 4 6 8"
+        add_oat "$d" "$MQ" "$ANCHOR" c "1 4 16 32 64 128 256 400"
+        add_pool_grid "$d" "$MQ" "8 32 64" "4 16 64" "2 8" "2 16 128 512" "2 8" "128 1024"
+        _lowmrr_grid "$d" "$MQ" union
+    fi
     if [[ $sweep == lean ]]; then
         # Per-dataset lean grid: keep anchor (32,32,8) quality/latency OAT + lowmrr (without q=1,12 and L=800),
         # keep only the 1-2 extra B OAT shapes needed for min client storage, and shrink the 6D shape grid to the
@@ -147,7 +158,7 @@ _big_grid() {   # dataset max_q sweep
 #     q1 L1 = 0.17 is the floor (B4 r4 s4 gives the same), and q 1-4 x L 1-10 x c 1-8 hits every 0.01 step from
 #     0.17 to 0.52 (the existing grid covers the rest).
 # msmarco-v2 (138M) is left out: every run there is costly and its oat/grid runs are not done yet.
-_lowmrr_grid() {   # dataset max_q [lean]
+_lowmrr_grid() {   # dataset max_q [lean|union]
     local d=$1 MQ=$2 mode=${3:-full} q L c q_list="1 2 3"
     if [[ $d == scifact ]]; then
         for q in 1 2 3 4; do for L in 1 2 3 5 10; do for c in 1 2 4 8; do
@@ -155,8 +166,8 @@ _lowmrr_grid() {   # dataset max_q [lean]
         done; done; done
         return
     fi
-    [[ $d == msmarco-v2 ]] && return
-    [[ $mode == lean ]] && q_list="2 3"   # q=1 has 0% Pareto/fixed-X value across all big datasets
+    [[ $d == msmarco-v2 && $mode != union ]] && return   # the union grid fills msmarco-v2 too (2026-12-16)
+    [[ $mode == lean || $mode == union ]] && q_list="2 3"   # q=1 has 0% Pareto/fixed-X value across all big datasets
     for q in $q_list; do for L in 1 2 3 4 6 8 12 16 24 32 48; do for c in 1 4 128; do
         add_cfg "$d" 32 32 8 "$L" "$q" "$c" "$MQ"
     done; done; done
@@ -168,7 +179,7 @@ TREE_DATASETS="msmarco scifact nq dbpedia-entity fever hotpotqa miracl-en msmarc
 
 build_tree_grid() {
     local dataset=$1 sweep=${2:-all}
-    case $sweep in legacy|oat|grid|lowmrr|all|lean) ;; *) echo "Unknown SWEEP: $sweep (legacy|oat|grid|lowmrr|all|lean)" >&2; return 1 ;; esac
+    case $sweep in legacy|oat|grid|lowmrr|all|lean|union) ;; *) echo "Unknown SWEEP: $sweep (legacy|oat|grid|lowmrr|all|lean|union)" >&2; return 1 ;; esac
     case $dataset in
     msmarco)
         _big_grid msmarco 6980 "$sweep" ;;
@@ -194,7 +205,7 @@ build_tree_grid() {
         if [[ $sweep == lowmrr || $sweep == all ]]; then
             _lowmrr_grid scifact $MQ
         fi
-        if [[ $sweep == lean ]]; then
+        if [[ $sweep == lean || $sweep == union ]]; then
             add_oat scifact $MQ "$ANCHOR" B "16 32"
             add_oat scifact $MQ "$ANCHOR" L "1 2 5 10 20 80"
             add_oat scifact $MQ "$ANCHOR" q "1 2 3 4 8 16"

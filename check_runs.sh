@@ -1,8 +1,8 @@
 #!/bin/bash
 # Status of the bins / pacmann / tree / tiptoe / coeus runs. Read-only: never submits, cancels, moves or deletes.
 #
-#   bash check_runs.sh                              # scifact msmarco nq fever dbpedia-entity msmarco-v2-25m
-#                                                   # msmarco-v2-50m msmarco-v2, every method
+#   bash check_runs.sh                              # scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m
+#                                                   # msmarco-v2, every method (dbpedia-entity only if named)
 #   bash check_runs.sh nq fever                     # only these datasets
 #   REAL=1 bash check_runs.sh                       # the real runs instead of the simulated ones (the default)
 #   METHODS="bins tree" SINCE=2026-11-01 bash check_runs.sh nq
@@ -34,13 +34,16 @@ export DATASETS_ROOT="${DATASETS_ROOT:-../datasets}"
 export DATASET_DIR="${DATASET_DIR:-$DATASETS_ROOT}"
 # Simulated runs by default, like run_me.sh (REAL=1 checks the real runs' results/ folder instead)
 if [[ "${REAL:-0}" == 1 ]]; then export SIMULATE=0; else export SIMULATE=1; fi
-# Match run_me.sh's per-dataset lean grid by default (LEAN_GRID=0 checks the full legacy grid)
-export LEAN_GRID="${LEAN_GRID:-1}"
-if [[ "$LEAN_GRID" == 1 ]]; then
+# Match run_me.sh's union grid by default (LEAN_GRID=1 checks the per-dataset lean grids, 0 the full legacy grid)
+export LEAN_GRID="${LEAN_GRID:-union}"
+if [[ "$LEAN_GRID" == 1 || "$LEAN_GRID" == union ]]; then
     export BINS_VECS="${BINS_VECS:-true false}"
     export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
-    export SWEEP="${SWEEP:-lean}"
-    export PACMANN_GRID="${PACMANN_GRID:-g5}"
+    if [[ "$LEAN_GRID" == union ]]; then
+        export SWEEP="${SWEEP:-union}" PACMANN_GRID="${PACMANN_GRID:-g6}"
+    else
+        export SWEEP="${SWEEP:-lean}" PACMANN_GRID="${PACMANN_GRID:-g5}"
+    fi
 fi
 [[ "$SIMULATE" == 1 ]] && RESULTS_DIR="${RESULTS_DIR:-/scratch/$USER/results_simulated}"   # simulated runs
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
@@ -57,7 +60,7 @@ if [[ -z "${SINCE:-}" ]]; then
 fi
 SINCE_SP="${SINCE/T/ }"   # "2026-11-09 05:12:00" for find -newermt and the fail files
 METHODS="${METHODS:-bins pacmann tree treeabl tiptoe coeus}"   # treeabl = tree ablation (tree_ablation_grid.sh; "tree-abl" works too)
-DATASETS="${*:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
+DATASETS="${*:-scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
 OUT="logs/check/$(date +%Y%m%d_%H%M%S)"; mkdir -p "$OUT"
 echo "Checking $([[ "$SIMULATE" == 1 ]] && echo "SIMULATED runs ($RES; REAL=1 for the real runs)" || echo "REAL runs ($RES)")"
 echo "Failures since $SINCE ($([[ -s "$SINCE_FILE" ]] && echo "set by run_me.sh / --mark in $SINCE_FILE" || echo "default: 14 days")). SINCE=... to change it."

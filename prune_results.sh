@@ -23,7 +23,7 @@ fi
 DATASETS_ROOT=$(cd "${DATASETS_ROOT:?no datasets folder, set DATASETS_ROOT}" && pwd)
 RES=$(cd "${RESULTS_DIR:-$DATASETS_ROOT/results_simulated}" && pwd) || exit 1
 ARCHIVE="${ARCHIVE:-${RES}_old}"
-DATASETS="${DATASETS:-scifact msmarco nq fever dbpedia-entity msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
+DATASETS="${DATASETS:-scifact msmarco nq fever msmarco-v2-25m msmarco-v2-50m msmarco-v2}"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 # the bins slurm scripts call `module` (hopper's Lmod); off hopper make it a no-op so their --list-raw still works

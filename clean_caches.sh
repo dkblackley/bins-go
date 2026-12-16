@@ -41,11 +41,11 @@ source ./slurm_common.sh
 RES="${RESULTS_DIR:-/scratch/$USER/results}"
 DO="${DO_IT:-}"
 FORCE="${FORCE:-0}"
-export LEAN_GRID="${LEAN_GRID:-1}"
-if [[ "$LEAN_GRID" == 1 ]]; then
+export LEAN_GRID="${LEAN_GRID:-union}"
+if [[ "$LEAN_GRID" == 1 || "$LEAN_GRID" == union ]]; then
     export BINS_VECS="${BINS_VECS:-true false}"
     export MAXTERMS_DATASETS="${MAXTERMS_DATASETS-}"
-    export SWEEP="${SWEEP:-lean}"
+    if [[ "$LEAN_GRID" == union ]]; then export SWEEP="${SWEEP:-union}"; else export SWEEP="${SWEEP:-lean}"; fi
 fi
 PAC_DIR="${PACMANN_CACHE_DIR:-/scratch/$USER/pac}"
 # BatchPIR modes being run (run_me.sh BATCH_MODES; slurm_common.sh PIR_BATCH_MODE): a tree shape's tables are only
@@ -170,7 +170,7 @@ for ddir in cuckoo_cache/*/; do
     # shape -> number of grid configs still to do (no metadata.json, or a queued job writes it)
     declare -A todo=()
     tag=$(tree_cuckoo_tag "$d")
-    clean_sweep="${SWEEP:-all}"; [[ "$clean_sweep" == list ]] && clean_sweep=$([[ "${LEAN_GRID:-0}" == 1 ]] && echo lean || echo all)
+    clean_sweep="${SWEEP:-all}"; [[ "$clean_sweep" == list ]] && clean_sweep=$(case "${LEAN_GRID:-0}" in 1) echo lean ;; union) echo union ;; *) echo all ;; esac)
     while read -r _ ds B r s L q c; do
         B=${B#B=}; r=${r#r=}; s=${s#s=}; L=${L#L=}; q=${q#q=}; c=${c#c=}
         name="tree_grid_${ds}_b${B}_r${r}_s${s}_L${L}_q${q}_c${c}_k10"
