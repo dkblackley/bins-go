@@ -103,12 +103,13 @@ RAGAS_FROM_SIMULATED = os.environ.get('RAGAS_FROM_SIMULATED', '1') != '0'
 # Bin / Tree simulated runs give the same quality, bytes and online WAN as real ones, only no timings.
 # REAL_FALLBACK=0: strict, such configs are left out (load_results.LEFT_OUT_NO_REAL lists them).
 REAL_FALLBACK = os.environ.get('REAL_FALLBACK', '1') != '0'
-# ONLY_CURRENT_GRID (on by default): bins / pacmann / tree runs are only loaded when their folder is in CURRENT_GRID_FILE,
-# the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh writes it). Runs from older grids and
-# extras added only to fill fixed-MRR values (tree_sweep_grid.sh SWEEP=lowmrr) stay out of the regular plots. The
-# fixed-MRR scripts (frozen_values, fixed_recall, plot_fixed_mrr) pass only_grid=False and see
-# every run. Tiptoe / Coeus are never filtered. ONLY_CURRENT_GRID=0 loads everything everywhere.
-ONLY_CURRENT_GRID = os.environ.get('ONLY_CURRENT_GRID', '1') != '0'
+# ONLY_CURRENT_GRID (off by default since 2026-12-17, when current_grid.txt was removed: every folder of the
+# PIR_BATCH_MODE, i.e. every _drop folder there is, loads). ONLY_CURRENT_GRID=1 loads a bins / pacmann / tree run only
+# when its folder is in CURRENT_GRID_FILE, the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh
+# writes it; names with or without the _drop / _bound suffix both match), so older grids' leftovers and the
+# fixed-MRR-only extras (tree_sweep_grid.sh SWEEP=lowmrr) stay out. The fixed-MRR scripts (frozen_values, fixed_recall,
+# plot_fixed_mrr) pass only_grid=False and see every run either way. Tiptoe / Coeus are never filtered.
+ONLY_CURRENT_GRID = os.environ.get('ONLY_CURRENT_GRID', '0') == '1'
 CURRENT_GRID_FILE = os.environ.get('CURRENT_GRID_FILE', os.path.join(_HERE, 'current_grid.txt'))
 GRID_METHODS = ('bins', 'pacmann', 'tree')
 # the vec0 client-storage sweep (bins_vec0_..._vb<B>_vr<R>_ib<I>: embedding-DB batch / rounds, ID-DB batch) loads as more

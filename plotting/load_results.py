@@ -56,9 +56,10 @@ exists, those datasets fall back to the simulated runs with a warning. REAL_DATA
 
 CURRENT GRID FILTER
 -------------------
-With g.ONLY_CURRENT_GRID (the default; ONLY_CURRENT_GRID=0, or pass only_grid=False), bins / pacmann / tree folders
-are only loaded when they are listed in g.CURRENT_GRID_FILE (plotting/current_grid.txt): the configs run_me.sh's grids
-produced when plotting/save_current_grid.sh last ran. Older grids' leftovers and extras (tree_sweep_grid.sh
+Off by default (since 2026-12-17: every folder of g.PIR_BATCH_MODE loads). With g.ONLY_CURRENT_GRID
+(ONLY_CURRENT_GRID=1, or pass only_grid=True), bins / pacmann / tree folders are only loaded when they are listed in
+g.CURRENT_GRID_FILE (plotting/current_grid.txt, with or without the _drop / _bound suffix): the configs run_me.sh's
+grids produced when plotting/save_current_grid.sh last ran. Older grids' leftovers and extras (tree_sweep_grid.sh
 SWEEP=lowmrr, there only to fill fixed MRR@10 values) are left out, so the regular plots stay readable. The fixed-MRR
 scripts (frozen_values.py, fixed_recall.py, plot_fixed_mrr.py) call load_results(only_grid=False)
 and get every run; main.py loads everything once and makes the filtered copy with current_grid_only(). Tiptoe and
@@ -764,9 +765,10 @@ def current_grid(path=None):
 
 
 def in_current_grid(folder, grid):
-    """True if `folder` is kept by the current-grid filter: not a grid method, or listed in `grid`."""
+    """True if `folder` is kept by the current-grid filter: not a grid method, or listed in `grid` (the file may name
+    it with its _drop / _bound suffix, as check_runs.sh does, or without)."""
     return (grid is None or os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS
-            or split_batch_mode(folder)[0] in grid)
+            or folder in grid or split_batch_mode(folder)[0] in grid)
 
 
 def current_grid_only(nested_data, grid=None):

@@ -101,13 +101,12 @@ bytes, LAN/WAN and client storage, but server timings are -1. **Simulated low-RA
 - `plotting/`: `globals.py` holds every setting and env flag (datasets, methods, colours, filters).
   `load_results.py` loads the results into `{method: {dataset: [runs]}}`. `main.py` makes every figure; comment
   lines in or out there. Each `plot_*.py` also runs alone.
-- Loader filters, all on by default:
+- Loader filters, on by default:
   - `ONLY_SIMULATED`.
   - The client-storage filter (`FILTER_CLIENT_STORAGE`).
-  - `ONLY_CURRENT_GRID`: only configs in `plotting/current_grid.txt` load. Regenerate the file with
-    `bash plotting/save_current_grid.sh` when a grid change should show up everywhere.
-  - The fixed-MRR scripts (`plot_fixed_mrr.py`, `fixed_recall.py`, `frozen_values.py`) and `main.py`'s
-    `all_data` pass `only_grid=False`, so they see every run.
+  - `PIR_BATCH_MODE=drop`: every `_drop` folder there is loads (real timings from the unsuffixed real folder).
+- `ONLY_CURRENT_GRID` is off by default since 2026-12-17 (`plotting/current_grid.txt` was removed). With
+  `ONLY_CURRENT_GRID=1`, only configs in that file load; `bash plotting/save_current_grid.sh` writes it.
 - Rebuttal/camera-ready outputs: `rebuttal_final.py`, `plot_fixed_mrr.py` (`TARGETS` per dataset, ±0.01 window),
   `plot_fixed_storage.py`, `scale_v2.py`.
 

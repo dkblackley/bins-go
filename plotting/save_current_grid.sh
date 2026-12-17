@@ -1,7 +1,7 @@
 #!/bin/bash
 # Saves the configs the current bins / pacmann / tree grids produce (check_runs.sh EXPECTED_ONLY=1, i.e. what
-# run_me.sh submits) to plotting/current_grid.txt. load_results.py only loads those configs by default
-# (g.ONLY_CURRENT_GRID), so runs from older grids or one-off extras stay out of the plots.
+# run_me.sh submits) to plotting/current_grid.txt. With ONLY_CURRENT_GRID=1 (off by default since 2026-12-17)
+# load_results.py only loads those configs, so runs from older grids or one-off extras stay out of the plots.
 #
 #   bash plotting/save_current_grid.sh          # rewrite current_grid.txt from the grids as they are now
 #   bash plotting/save_current_grid.sh nq fever # only these datasets (the others are dropped from the file)
