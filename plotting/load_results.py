@@ -14,8 +14,7 @@ With g.FALLBACK_TO_SIMULATED (the default; FALLBACK_TO_SIMULATED=0 turns it off,
 fallback_simulated=False), each config is taken from the first place that has a
 metadata.json for it: RESULTS_DIRS, the extra baseline dirs, then SIMULATED_RESULTS_DIRS.
 run['source'] says which ('real' / 'simulated'). With g.ONLY_SIMULATED (ONLY_SIMULATED=1, or pass
-only_simulated=True) only SIMULATED_RESULTS_DIRS and the Tiptoe/Coeus dirs (EXTRA_RESULTS_DIRS, always simulated)
-are read: no real runs, no fallback. Simulated runs write -1 for every server
+only_simulated=True) only SIMULATED_RESULTS_DIRS is read: no real runs, no fallback. Simulated runs write -1 for every server
 timing, so any negative value is loaded as NaN (total_time, preprocessing_time, ...);
 quality, bytes, LAN/WAN and client storage are the same as a real run's. Sub-folders
 named like h3_lf0.88/ (msmarco-v2's tree runs with other Cuckoo settings) are read too;
@@ -28,14 +27,14 @@ Every run is loaded from the simulated results as above. With g.REAL_TIMINGS (de
 _bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS (an optional
 trailing _drop suffix is stripped when matching folders), if that run says "Simulated": "false";
 run['timing_source'] = 'real'. Nothing else comes from the real run. Configs without one keep NaN and are counted in
-MISSING_REAL_TIMINGS. Tiptoe / Coeus are never touched (quality and communication only).
+MISSING_REAL_TIMINGS.
 
 SERVER TIME IN WAN / LAN (off by default)
 -----------------------------------------
 With g.SERVER_TIME_IN_NET (default off; SERVER_TIME_IN_NET=1, or pass server_time=True) wan_time and lan_time are
 end-to-end: the per-query real server answer time (real TotalAnswerTime / the real run's NumQueries, so the real and
 simulated query counts needn't match) is added to both, after the offline phase. Bins / pacmann / tree get it from
-REAL TIMINGS; a simulated Tiptoe / Coeus run from its real run (same folder) in REAL_RESULTS_DIRS / EXTRA_RESULTS_DIRS.
+simulated copy onto both, after the offline phase. Bins / pacmann / tree get it from REAL TIMINGS.
 A run with no such real run is dropped (NO_SERVER_TIME lists them). The network-only values stay in wan_time_net /
 lan_time_net, the added time in server_time; the _s1 / _vec split keys stay network-only.
 with_server_time(nested_data) does the same on a copy, so one plot can have it while the rest stay network-only
@@ -47,9 +46,7 @@ On the datasets in g.REAL_DATASETS (empty by default; e.g. "scifact msmarco nq f
 g.REAL_RESULTS_DIRS (run['source'] = 'real'); a config that has only a simulated run uses that one with
 g.REAL_FALLBACK (default), or is left out (REAL_FALLBACK=0), counted in the log either way. RAGAS scores, which exist
 on the simulated runs only, are copied onto the real runs of the same configs (g.RAGAS_FROM_SIMULATED). Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
-an older version of the method) are never taken as real runs. Tiptoe / Coeus get their source from the metadata, wherever they
-are stored: 'real' for the real Tiptoe protocol (no TiptoeSimulated) and for Coeus with opt2 server time
-(TotalAnswerTime); 'simulated' otherwise. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
+an older version of the method) are never taken as real runs. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
 exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
 
 CLIENT STORAGE FILTER
@@ -87,18 +84,7 @@ without metadata.json is skipped (counted in the log).
         neighb   neighbours uncovered per round (used to pick the next hop)
 
     tree_{dataset}_..._k{K}
-        Layout not fixed yet, see parse_tree().
-
-    tiptoe_{dataset}_c{C}[_m{M}][_b{B}][_h{H}]_k{K}[_{P}]
-        C        number of k-means clusters (baselines/tiptoe/preprocess_tiptoe.py)
-        M        clusters each doc is assigned to (default 2)
-        B        bundle size (default 160)
-        H        embedding hint MB (default 500)
-        P        embedding precision fp16|fp8|fp4|fp2|fp1 (default fp32; simulate_tiptoe.py --precision)
-
-    coeus_{dataset}_k{K}_f{F}[_tf{raw|log|lognorm|bm25}]
-        F        keyword dictionary size (baselines/coeus/run_coeus.py)
-        tf       term-frequency weighting (default raw)
+        See parse_tree().
 
 METADATA.JSON (all values are strings)
 -------------
@@ -107,9 +93,7 @@ Common to every method:
     CommCostPerBatchKB  KB sent for one batched PIR query
     DBSizeInBytesMB     server DB size (MB, despite the name)
     FailureProbLog2     PIR failure probability, log2
-    MRR / Recall        of the final list output by the method. For the
-                        methods in g.MRR_FROM_PRE_RERANK (Coeus, Tiptoe) the
-                        loaded 'mrr' is MRRPreReRank instead, see parse_common()
+    MRR / Recall        of the final list output by the method.
     MRRPreReRank / RecallPreReRank
                         before the local rerank (cosine similarity against the
                         query embedding, keep top-k)
@@ -140,14 +124,6 @@ Bins only:
 Pacmann only:
     GraphGenerationTime graph building, a pacmann-only preprocessing step
 
-Tiptoe only (Tiptoe* keys, see tiptoe/tiptoe.go):
-    TiptoeTokenKBPerQuery   offline per-query token (counted in TotalByteSent,
-                            not in LAN/WAN time, like PIR preprocessing)
-    TiptoeOfflineLANTime / TiptoeOfflineWANTime   network time of those tokens
-
-Coeus only (Coeus* keys, see baselines/coeus/run_coeus.py):
-    TotalAnswerTime is only present when Coeus' opt2 benchmark was calibrated.
-
 RUN KEYS
 --------
 Per query (divided by NumQueries):
@@ -157,7 +133,7 @@ Per query (divided by NumQueries):
     wan_time     TotalWANTime (+ VecTotalWANTime) (s)
     comm_kb      TotalByteSent (+ VecTotalByteSent) in KB
 Not per query:
-    mrr          MRR, or MRRPreReRank for g.MRR_FROM_PRE_RERANK methods
+    mrr          MRR as written in metadata.json
     mrr_reranked MRR as written in metadata.json, whatever the method
     mrr_pre_rerank, recall, recall_pre_rerank, faithfulness,
     answer_relevancy, db_size_mb, client_storage_mb, comm_per_batch_kb,
@@ -297,7 +273,7 @@ def parse_common(folder, meta, method):
                   folder, meta.get('NumQueries'))
         return None
 
-    mrr_key = 'MRRPreReRank' if method in g.MRR_FROM_PRE_RERANK else 'MRR'
+    mrr_key = 'MRR'
     run = {
         'folder':             folder,
         'num_queries':        int(n),
@@ -494,89 +470,7 @@ def tree_pir_rounds(folder, meta, n):
     return math.nan if math.isnan(total) else math.ceil(total / n)
 
 
-# m = multi-assign, b = bundle size, h = embedding hint MB (optional, older runs don't have them)
-TIPTOE_NAME = re.compile(r'^tiptoe_(?P<dataset>[a-z0-9-]+)_c(?P<c>\d+)(?:_m(?P<m>\d+))?(?:_b(?P<b>\d+))?(?:_h(?P<h>\d+))?_k(?P<k>10)(?:_(?P<prec>fp16|fp8|fp4|fp2|fp1))?$')
-COEUS_NAME = re.compile(r'^coeus_(?P<dataset>[a-z0-9-]+)_k(?P<k>10)_f(?P<f>\d+)(?:_tf(?P<tf>raw|lognorm|log|bm25))?$')
-
-
-def parse_tiptoe(folder, meta):
-    name = TIPTOE_NAME.match(folder)
-    if not name:
-        if "k100" not in folder:
-            log.warning("%s: doesn't match tiptoe_<dataset>_c<C>_k<K>, skipping", folder)
-        return None
-    run = parse_common(folder, meta, 'tiptoe')
-    if run is None:
-        return None
-    c = int(name['c'])
-    m, b, h = int(name['m'] or 2), int(name['b'] or 160), int(name['h'] or 500)
-    prec = name['prec'] or 'fp32'
-    run.update(method='tiptoe', dataset=name['dataset'], k=int(name['k']), c=c, multi_assign=m, bundle=b,
-               emb_hint_mb=h, precision=prec,
-               config=f'c{c}_m{m}_b{b}_h{h}' + ('' if prec == 'fp32' else f'_{prec}'),
-               pir_rounds=2,   # ranking round + URL round (the token is fetched offline)
-               token_kb=read_float(meta, 'TiptoeTokenKBPerQuery'),
-               offline_wan_time=read_seconds(meta, 'TiptoeOfflineWANTime') / run['num_queries'],
-               offline_lan_time=read_seconds(meta, 'TiptoeOfflineLANTime') / run['num_queries'],
-               # real protocol run (pir_app_tiptoe) vs simulate_tiptoe.py, wherever it is stored
-               _source='simulated' if str(meta.get('TiptoeSimulated', 'false')).lower() == 'true' else 'real')
-    return run
-
-
-COEUS_RESP_CT_BYTES = 8192 * 2 * 2 * 8   # one step-1 response ciphertext (run_coeus.py S1_RESP_CT_BYTES)
-COEUS_SCORES_PER_SLOT = 3
-
-
-def fix_coeus_packing(folder, meta):
-    """
-    run_coeus.py sizes step 1's download as R = ceil(N/8192) response ciphertexts, but Coeus packs 3 15-bit scores into
-    each 46-bit slot (artifact step1/client/split.cpp, bit_masks; paper: ceil(N/3) matrix rows), so the real R is
-    ceil(N/(3*8192)). That equals ceil(CoeusR/3) exactly for every N, so the bytes, the LAN/WAN times (linear in bytes)
-    and the server DB size are corrected here from CoeusR. MRR/Recall, upload, step 2 and client storage don't depend
-    on R. TotalAnswerTime (opt2 at the old R, about 3x too high) is NOT corrected: Coeus server time isn't plotted.
-    Returns a corrected copy of meta (meta itself if it has no CoeusR).
-    """
-    r_old = read_float(meta, 'CoeusR')
-    n = read_float(meta, 'NumQueries')
-    if math.isnan(r_old) or not n > 0 or int(meta.get('CoeusPacking', 1)) == COEUS_SCORES_PER_SLOT:
-        if math.isnan(r_old):
-            log.warning("%s: no CoeusR, step-1 download left uncorrected (3x too big)", folder)
-        return meta
-    r_old = int(r_old)
-    r_new = math.ceil(r_old / COEUS_SCORES_PER_SLOT)
-    saved = (r_old - r_new) * COEUS_RESP_CT_BYTES   # bytes per query
-    fixed = dict(meta)
-    fixed['CoeusR'] = r_new
-    fixed['CoeusPacking'] = COEUS_SCORES_PER_SLOT
-    fixed['CoeusStep1DownBytes'] = r_new * COEUS_RESP_CT_BYTES
-    fixed['CommCostPerBatchKB'] = read_float(meta, 'CommCostPerBatchKB') - saved / 1024
-    fixed['TotalByteSent'] = read_float(meta, 'TotalByteSent') - saved * n
-    fixed['TotalLANTime'] = read_seconds(meta, 'TotalLANTime') - n * saved * 8 / 1000e6   # common.net_time(.., 1000, ..)
-    fixed['TotalWANTime'] = read_seconds(meta, 'TotalWANTime') - n * saved * 8 / 400e6    # common.net_time(.., 400, ..)
-    fixed['DBSizeInBytesMB'] = read_float(meta, 'DBSizeInBytesMB') * r_new / r_old
-    return fixed
-
-
-def parse_coeus(folder, meta):
-    name = COEUS_NAME.match(folder)
-    if not name:
-        if "k100" not in folder:
-            log.warning("%s: doesn't match coeus_<dataset>_k<K>_f<F>, skipping", folder)
-        return None
-    meta = fix_coeus_packing(folder, meta)
-    run = parse_common(folder, meta, 'coeus')
-    if run is None:
-        return None
-    f, tf = int(name['f']), name['tf'] or 'raw'
-    run.update(method='coeus', dataset=name['dataset'], k=int(name['k']), f=f, tf=tf, config=f'f{f}_tf{tf}',
-               pir_rounds=2,   # encrypted scoring, then metadata PIR
-               # with opt2 server time = a real run
-               _source='real' if 'TotalAnswerTime' in meta else 'simulated')
-    return run
-
-
-PARSERS = {'bins': parse_bins, 'pacmann': parse_pacmann, 'tree': parse_tree,
-           'tiptoe': parse_tiptoe, 'coeus': parse_coeus}
+PARSERS = {'bins': parse_bins, 'pacmann': parse_pacmann, 'tree': parse_tree}
 
 
 # ==========================================
@@ -712,17 +606,12 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         simulated_dirs = [d for d in simulated_dirs.split(os.pathsep) if d]
     if only_simulated is None:
         only_simulated = g.ONLY_SIMULATED
-    extra = [d for d in g.EXTRA_RESULTS_DIRS if d not in results_dirs and d not in simulated_dirs]
-    for d in extra:
-        if not os.path.isdir(d):
-            log.debug("extra results directory not found, skipped: %s", d)
-    extra_sources = [(d, 'simulated') for d in extra if os.path.isdir(d)]
     if only_simulated:
         if not simulated_dirs:
             raise ValueError("only_simulated is on but no simulated results dirs are set (SIMULATED_RESULTS_DIR)")
-        sources = [(d, 'simulated') for d in simulated_dirs] + extra_sources
+        sources = [(d, 'simulated') for d in simulated_dirs]
     else:
-        sources = [(d, 'real') for d in results_dirs] + extra_sources
+        sources = [(d, 'real') for d in results_dirs]
         if fallback_simulated:
             sources += [(d, 'simulated') for d in simulated_dirs if d not in results_dirs]
     real_policy = bool(g.REAL_DATASETS)
@@ -742,10 +631,7 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         if not os.path.isdir(results_dir):
             (log.warning if source == 'simulated' else log.error)("results directory does not exist: %s", results_dir)
             continue
-        is_extra = (results_dir, source) in extra_sources
         for folder in _list_folders(results_dir):
-            if is_extra and g.EXTRA_METHODS and os.path.basename(folder).split('_', 1)[0] not in g.EXTRA_METHODS:
-                continue
             candidates.setdefault(folder, []).append((results_dir, source))
     if real_policy:   # REAL_DATASETS: real runs only there, simulated runs only elsewhere (grid methods)
         no_real, fallback = Counter(), Counter()
@@ -814,7 +700,6 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         attach_real_timings(nested_data)
     if g.FILTER_CLIENT_STORAGE if filter_client is None else filter_client:
         filter_client_storage(nested_data)
-    exclude_client_storage(nested_data)
     if g.INCLUDE_PREPROC:
         include_preproc(nested_data)
     if g.SERVER_TIME_IN_NET if server_time is None else server_time:
@@ -917,53 +802,27 @@ def ragas_from_simulated(nested_data, simulated_dirs):
 NO_SERVER_TIME = {}   # 'method/dataset' -> folders dropped by include_server_time (no real TotalAnswerTime)
 
 
-def _real_answer_time(r, real_dirs):
-    """per-query real answer time (s) for run r, or NaN. A real run uses its own; a simulated bins / pacmann / tree run
-    the one attach_real_timings() copied from its real run; a simulated Tiptoe / Coeus run looks for its real run
-    (same folder, parser says 'real') in real_dirs. Per query = TotalAnswerTime / that run's own NumQueries, so the
-    real and simulated sweeps may use different query counts."""
-    t = r.get('total_time', math.nan)
+def _real_answer_time(r):
+    """per-query real answer time (s) for run r, or NaN."""
     if r.get('source') == 'real' or r.get('timing_source') == 'real':
-        return t
-    if r.get('method') in g.GRID_METHODS:
-        return math.nan
-    for d in real_dirs:
-        p = os.path.join(d, r['folder'], 'metadata.json')
-        if not os.path.exists(p):
-            continue
-        try:
-            meta = json.load(open(p))
-        except ValueError:
-            continue
-        real = PARSERS[r['method']](os.path.basename(r['folder']), meta)
-        if real and real.get('_source') == 'real' and real.get('total_time', -1) >= 0:
-            r['timing_source'] = 'real'
-            r['total_time'] = real['total_time']
-            return real['total_time']
+        return r.get('total_time', math.nan)
     return math.nan
 
 
-def include_server_time(nested_data, real_dirs=None):
-    """g.SERVER_TIME_IN_NET: wan_time / lan_time += the per-query real server answer time (see _real_answer_time), so
-    both are end-to-end latencies. Network-only values are kept as wan_time_net / lan_time_net, the answer time added
-    as server_time. Runs with no real answer time are dropped and listed in NO_SERVER_TIME."""
-    if real_dirs is None:
-        real_dirs = list(dict.fromkeys(g.REAL_RESULTS_DIRS + g.EXTRA_RESULTS_DIRS))
-    real_dirs = [d for d in real_dirs if os.path.isdir(d)]
+def include_server_time(nested_data):
+    """g.SERVER_TIME_IN_NET: wan_time / lan_time += the per-query real server answer time, so both are end-to-end
+    latencies. Network-only values are kept as wan_time_net / lan_time_net, the answer time added as server_time.
+    Runs with no real answer time are dropped and listed in NO_SERVER_TIME."""
     if not g.REAL_TIMINGS and not g.REAL_DATASETS:
         log.warning("SERVER_TIME_IN_NET with REAL_TIMINGS=0: simulated PILLAR / PACMANN runs have no real answer "
                     "time, so they are all dropped")
     NO_SERVER_TIME.clear()
     jobs = [(method, runs) for method, per_dataset in nested_data.items() for runs in per_dataset.values()]
-    flat = [r for _, runs in jobs for r in runs]
-    with ThreadPoolExecutor(max_workers=32) as pool:
-        times = list(pool.map(lambda r: _real_answer_time(r, real_dirs), flat))
-    times = {id(r): t for r, t in zip(flat, times)}
     kept = Counter()
     for method, runs in jobs:
         keep = []
         for r in runs:
-            t = times[id(r)]
+            t = _real_answer_time(r)
             if not (isinstance(t, (int, float)) and t >= 0):   # NaN or missing
                 NO_SERVER_TIME.setdefault(f"{method}/{r['dataset']}", []).append(r['folder'])
                 continue
@@ -987,23 +846,19 @@ def with_server_time(nested_data, real_dirs=None):
         return nested_data
     copy = {method: {dataset: [dict(r) for r in runs] for dataset, runs in per_dataset.items()}
             for method, per_dataset in nested_data.items()}
-    include_server_time(copy, real_dirs)
+    include_server_time(copy)
     return copy
 
 
-PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes); Coeus has no offline
-                                                 # phase, Tiptoe's per-query token is handled in include_preproc too
+PREPROC_METHODS = ('bins', 'pacmann', 'tree')   # the Piano-based methods (hint refreshes)
 
 
 def include_preproc(nested_data, missing=None):
     """g.INCLUDE_PREPROC: wan_time / lan_time / comm_kb += the offline phase (preproc_wan_time / preproc_lan_time /
     preproc_kb, per query, the first preprocessing included). The online-only values are kept as wan_time_online,
     lan_time_online, comm_kb_online; the _bm25 / _vec / _s1.. split keys stay online-only. A Piano run with no
-    offline numbers (older PILLAR-Bin / PACMANN) is dropped (missing='drop', g.PREPROC_MISSING) or kept online-only
-    ('keep'), and counted in the log either way. Tiptoe gets its per-query token the same way, see
-    _include_tiptoe_token(). Coeus has no offline phase and is left as it is."""
+    offline numbers is dropped (missing='drop', g.PREPROC_MISSING) or kept online-only ('keep')."""
     missing = missing or g.PREPROC_MISSING
-    _include_tiptoe_token(nested_data, missing)
     for method in PREPROC_METHODS:
         for dataset, runs in nested_data.get(method, {}).items():
             keep, lacking, sources = [], 0, Counter()
@@ -1030,58 +885,6 @@ def include_preproc(nested_data, missing=None):
                 log.info("%s/%s: offline phase added to WAN / LAN / comm for %d runs (%s)", method, dataset,
                          sum(sources.values()), ', '.join(f'{n} from {s}' for s, n in sources.items()))
             runs[:] = keep
-
-
-def _include_tiptoe_token(nested_data, missing):
-    """Tiptoe's offline phase is one token per query (TiptoeOfflineWANTime / TiptoeOfflineLANTime). Its bytes are
-    already in TotalByteSent (tiptoe/tiptoe.go), so comm_kb is unchanged and only WAN / LAN get the token time.
-    comm_kb_online is comm_kb minus the token, so *_online means the same for every method. A run without the
-    token keys is dropped or kept online-only, like the Piano runs in include_preproc()."""
-    for dataset, runs in nested_data.get('tiptoe', {}).items():
-        keep, lacking = [], 0
-        for r in runs:
-            if r.get('preproc_included'):   # already done (include_preproc called twice)
-                keep.append(r)
-                continue
-            wan, lan = r.get('offline_wan_time', math.nan), r.get('offline_lan_time', math.nan)
-            if math.isnan(wan) or math.isnan(lan):
-                lacking += 1
-                r['preproc_included'] = False
-                if missing == 'keep':
-                    keep.append(r)
-                continue
-            r['wan_time_online'], r['lan_time_online'] = r['wan_time'], r['lan_time']
-            r['wan_time'] += wan
-            r['lan_time'] += lan
-            token = r.get('token_kb', math.nan)
-            r['comm_kb_online'] = r['comm_kb'] - token if not math.isnan(token) else math.nan
-            r['preproc_included'] = True
-            keep.append(r)
-        if lacking:
-            log.warning("tiptoe/%s: %d of %d runs have no TiptoeOffline*Time: %s", dataset, lacking, len(runs),
-                        'dropped (PREPROC_MISSING=keep keeps them online-only)' if missing != 'keep'
-                        else 'kept with online-only WAN / LAN')
-        added = sum(r['preproc_included'] for r in keep)
-        if added:
-            log.info("tiptoe/%s: per-query token added to WAN / LAN for %d runs (its bytes were already in comm)",
-                     dataset, added)
-        runs[:] = keep
-
-
-def exclude_client_storage(nested_data, methods=None):
-    """client_storage_mb -> NaN for g.STORAGE_EXCLUDE_METHODS (the reported value is kept as client_storage_mb_reported),
-    so client-storage plots and tables leave those methods out while every other metric keeps them."""
-    methods = g.STORAGE_EXCLUDE_METHODS if methods is None else methods
-    for method in methods:
-        n = 0
-        for runs in nested_data.get(method, {}).values():
-            for r in runs:
-                r['client_storage_mb_reported'] = r.get('client_storage_mb', math.nan)
-                r['client_storage_mb'] = math.nan
-                n += 1
-        if n:
-            log.info("%s: client storage left out of the comparisons (%d runs; STORAGE_EXCLUDE_METHODS=\"\" keeps it)",
-                     method, n)
 
 
 DROPPED = {}   # method -> dataset -> runs the client storage filter took out (so reports can say what it hid)

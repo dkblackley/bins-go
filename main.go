@@ -20,7 +20,6 @@ import (
 	"pillar/diskstore"
 	"pillar/globals"
 	"pillar/pianopir"
-	"pillar/tiptoe"
 	run_tree "pillar/tree/cmd"
 )
 
@@ -96,12 +95,12 @@ func fatal(format string, args ...any) {
 func main() {
 	// Shared flags
 	DBSize := flag.Uint("n", 8841823, "Number of documents/vectors in DB")
-	searchType := flag.String("t", "bins", "Method: 'bins', 'tree', 'pacmann', 'tiptoe', or 'index' (build bins Bluge index and exit)")
+	searchType := flag.String("t", "bins", "Method: 'bins', 'tree', 'pacmann', or 'index' (build bins Bluge index and exit)")
 	dbFileName := flag.String("name", "msmarco", "Dataset name")
 	datasetsDirectory := flag.String("dataset", "../datasets", "Root directory containing datasets and indexes")
 	topK := flag.Uint("k", 10, "Number of results to return")
 	dimensions := flag.Uint("dim", 192, "Embedding dimensionality")
-	maxQueries := flag.Int("max-queries", 0, "Maximum number of queries to run (0 = all; tree, tiptoe)")
+	maxQueries := flag.Int("max-queries", 0, "Maximum number of queries to run (0 = all; tree)")
 	debugLevel := flag.Int("debug", 0, "Debug level: -1 errors only, 0 info, 1 debug, 2 trace")
 	outFile := flag.String("outFile", "results", "Output filename stem (writes <outFile>.json and <outFile>_reRank.json)")
 	outDir := flag.String("outDir", ".", "Directory to write output JSON files and metadata.json")
@@ -170,11 +169,6 @@ func main() {
 	cuckooCacheDir := flag.String("cuckoo-cache-dir", "", "[tree] Persistent cache directory for Cuckoo tables")
 	treeVariant := flag.String("treeVariant", "", "[tree] Ablation variant: [clustered|random|kmeans][-bm25final|-centroid]")
 	bm25Dir := flag.String("bm25-dir", "", "[tree] Directory of postings from tree/build_bm25_qterms.py (-treeVariant *bm25final)")
-
-	// Tiptoe baseline flags (requires build with -tags tiptoe)
-	tiptoeDir := flag.String("tiptoe-dir", "", "[tiptoe] Preprocessed Tiptoe directory")
-	tiptoeEmbHint := flag.Int("tiptoe-emb-hint-mb", 500, "[tiptoe] Ranking-service hint size target in MB")
-	tiptoeURLHint := flag.Int("tiptoe-url-hint-mb", 100, "[tiptoe] URL-service hint size target in MB")
 
 	flag.Parse()
 
@@ -313,11 +307,6 @@ func main() {
 			TreeVariant:         *treeVariant,
 			BM25Dir:             *bm25Dir,
 		},
-		Tiptoe: globals.TiptoeConf{
-			Dir:       *tiptoeDir,
-			EmbHintMB: *tiptoeEmbHint,
-			URLHintMB: *tiptoeURLHint,
-		},
 	}
 
 	if *searchType == "index" {
@@ -371,10 +360,8 @@ func main() {
 		impl = Pacmann.PacmannMain(&config)
 	case "tree":
 		impl = run_tree.Runtree(&config)
-	case "tiptoe":
-		impl = tiptoe.MakeTiptoe(&config)
 	default:
-		fatal("Invalid search type %q: want bins, tree, pacmann, tiptoe, or index", *searchType)
+		fatal("Invalid search type %q: want bins, tree, pacmann, or index", *searchType)
 	}
 	if closer, ok := impl.(interface{ Close() }); ok {
 		defer closer.Close()

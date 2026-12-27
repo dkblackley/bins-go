@@ -336,7 +336,7 @@ def save_figure(fig, name):
 
 
 # ======================================================================
-# Shared helpers: per-query lists, qrels, Tiptoe+Coeus merging, baseline loading, bootstrap,
+# Shared helpers: per-query lists, qrels, baseline loading, bootstrap,
 # fixed-score matching, layout constants, and tick formatters.
 # ======================================================================
 
@@ -346,18 +346,13 @@ import re
 import statistics
 from collections import defaultdict
 
-HYB = 'hybrid'
-g.METHOD_LABELS.setdefault(HYB, 'Tiptoe+Coeus (RR merge)')
-BASE = ['tiptoe', 'coeus']
-LIST_FILE = {'returned': 'results.json', 'reranked': 'results_reRank.json'}
-SUM_KEYS = ['wan_time', 'lan_time', 'comm_kb', 'client_storage_mb']
 NEEDED = defaultdict(set)   # results dir -> folders whose per-query files are missing locally
 
 _QRELS = {}
 
 
 def qrels(dataset):
-    """qid -> set of relevant doc ids (score > 0), the file baselines/common.py uses."""
+    """qid -> set of relevant doc ids (score > 0)."""
     if dataset not in _QRELS:
         name = 'qrels.dev.tsv' if dataset == 'msmarco' else 'test.tsv'
         # g.DATASETS_ROOT, then a datasets/ folder next to the results folders
@@ -384,7 +379,7 @@ def qrels(dataset):
 
 
 def mrr_recall(results, rel):
-    """calc_mrr / calc_recall of baselines/common.py: mean over the queries that have qrels."""
+    """Mean MRR and Recall over queries that have qrels."""
     mrr = rec = 0.0
     n = 0
     for qid, ranked in results.items():
@@ -417,88 +412,6 @@ def round_robin(a, b, k):
                 if len(out) == k:
                     return out
     return out
-
-
-_LISTS = {}   # (results_dir, folder, file) -> (key of identical-list group, {qid: [doc, ...]}) or None
-
-
-def lists(run, which):
-    p = os.path.join(run['results_dir'], run['folder'], LIST_FILE[which])
-    if p not in _LISTS:
-        if not os.path.exists(p):
-            NEEDED[run['results_dir']].add(run['folder'])
-            _LISTS[p] = None
-        else:
-            res = json.load(open(p))
-            # configs that only change cost (e.g. Tiptoe's hint size) return the same lists: merge them once
-            _LISTS[p] = (hash(json.dumps(res, sort_keys=True)), res)
-    return _LISTS[p]
-
-
-def hybrids(by, dataset, which, k):
-    """every Tiptoe x Coeus pair (x 2 orders) on this dataset as a run dict, plus the qids used"""
-    rel = qrels(dataset)
-    ts = [(t, lists(t, which)) for t in by['tiptoe'][dataset]]
-    cs = [(c, lists(c, which)) for c in by['coeus'][dataset]]
-    ts, cs = [x for x in ts if x[1]], [x for x in cs if x[1]]
-    cache, out = {}, []
-    for t, (tk, tres) in ts:
-        for c, (ck, cres) in cs:
-            qids = [q for q in tres if q in cres]
-            for order in ('T>C', 'C>T'):
-                key = (tk, ck, order)
-                if key not in cache:
-                    a, b = (tres, cres) if order == 'T>C' else (cres, tres)
-                    cache[key] = mrr_recall({q: round_robin(a[q], b[q], k) for q in qids}, rel)
-                mrr, rec = cache[key]
-                h = {'method': HYB, 'dataset': dataset, 'k': k, 'mrr': mrr, 'recall': rec, 'order': order,
-                     'config': f"{order} T:{t['config']} + C:{c['config']}",
-                     'folder': f"{t['folder']} + {c['folder']}",
-                     'source': 'simulated',   # Tiptoe and Coeus are always simulated
-                     'tiptoe': t, 'coeus': c}
-                for key2 in SUM_KEYS:
-                    x, y = t.get(key2), c.get(key2)
-                    h[key2] = x + y if is_number(x) and is_number(y) else math.nan
-                out.append(h)
-    log.info("%s: %d hybrid candidates from %d Tiptoe x %d Coeus runs with per-query lists (%d distinct merges)",
-             dataset, len(out), len(ts), len(cs), len(cache))
-    return out
-
-
-def add_tiptoe_token(nd):
-    """WAN / LAN of the per-query token (TiptoeOfflineWANTime / TiptoeOfflineLANTime) added to Tiptoe's runs"""
-    n = 0
-    for rs in nd.get('tiptoe', {}).values():
-        for r in rs:
-            if r.get('preproc_included'):   # INCLUDE_PREPROC=1: load_results.include_preproc already added it
-                continue
-            try:
-                meta = json.load(open(os.path.join(r['results_dir'], r['folder'], 'metadata.json')))
-                nq = r['num_queries']
-                r['wan_time_online'], r['lan_time_online'] = r['wan_time'], r['lan_time']
-                r['wan_time'] += float(meta['TiptoeOfflineWANTime']) / nq
-                r['lan_time'] += float(meta['TiptoeOfflineLANTime']) / nq
-                n += 1
-            except (OSError, KeyError, ValueError) as err:
-                log.warning("%s: no token time (%s), Tiptoe WAN/LAN left online-only", r['folder'], err)
-    log.info("Tiptoe token WAN / LAN added to %d runs", n)
-
-
-def add_baselines(nd):
-    """Load Tiptoe / Coeus runs from g.RESULTS_DIRS if they were not already present in nested_data."""
-    import load_results
-    dirs = [d for d in g.RESULTS_DIRS if os.path.isdir(d)]
-    missing = [m for m in BASE if not any(r['k'] == g.K_MAIN for rs in nd.get(m, {}).values() for r in rs)]
-    if not missing or not dirs:
-        return
-    log.info("no %s runs loaded; reading them from %s", '/'.join(missing), ', '.join(dirs))
-    extra = load_results.load_results(dirs, fallback_simulated=False, only_simulated=False, filter_client=False)
-    for m in missing:
-        nd[m] = extra.get(m, {})
-        for rs in nd[m].values():
-            for r in rs:
-                r['source'] = 'simulated'   # Tiptoe / Coeus runs are always simulated, wherever they are stored
-        log.info("%s: %s", m, ', '.join(f'{d} {len(rs)}' for d, rs in sorted(nd[m].items())) or 'none found')
 
 
 def best(rs, key='recall'):
@@ -641,17 +554,9 @@ class Runs:
         return self.by.get(m, {}).get(d, [])
 
 
-def runs_from(nested_data, tiptoe_token=True):
-    """Runs over a copy of nested_data with Tiptoe/Coeus loaded and Tiptoe token times/storage restored."""
+def runs_from(nested_data):
+    """Runs over a copy of nested_data at k=g.K_MAIN."""
     nd = {m: {d: [dict(r) for r in rs] for d, rs in by_d.items()} for m, by_d in nested_data.items()}
-    add_baselines(nd)
-    if tiptoe_token:
-        add_tiptoe_token(nd)
-    for by_d in nd.values():
-        for rs in by_d.values():
-            for r in rs:
-                if not is_number(r.get('client_storage_mb')) and is_number(r.get('client_storage_mb_reported')):
-                    r['client_storage_mb'] = r['client_storage_mb_reported']
     return Runs(nd)
 
 

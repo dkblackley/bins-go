@@ -52,10 +52,7 @@ SELECT_COST = 'wan_time'   # what select_configs.py ranks the BEST_N picks by (c
                         #                      offline phase amortized per query (the default)
                         #   'wan_time_online'  online WAN only, what the picks were ranked by before 2026-12-01
                         #                      (RAGAS exists for those picks too).
-                        #                      Methods with no online-only value (Coeus: no offline phase,
-                        #                      or INCLUDE_PREPROC off) fall back to 'wan_time'
-SHOW_TIPTOE = True      # False leaves Tiptoe out entirely: no points, not in the global frontier, not in the legend
-SHOW_COEUS = True       # same for Coeus
+                        #                      Methods with no online-only value (or INCLUDE_PREPROC off) fall back to 'wan_time'
 METHOD_FILTERS = {}     # method -> fixed run keys, e.g. {'bins': {'vec': 1}} to only use single-DB bins runs
 LOG_X = True            # False: a linear x axis, from X_AXES where it has the (dataset, x key), else fitted
                         # to the data. True: X_LOG_AXES first, then X_AXES (e.g. scifact stays linear)
@@ -186,34 +183,16 @@ MAIN_WAN_AXIS = (0.3, 12.0, (0.3, 1, 3, 12))   # amortized WAN (g.INCLUDE_PREPRO
                                                # starts and ends on a labelled tick. Every 1/2/5 tick would
                                                # crowd a half-width panel
 X_LOG_AXES = {          # (dataset, x key) -> (lo, hi, ticks): a log x axis with these limits and
-    # ('msmarco', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # exactly these ticks. Log, as the configs span ~2 decades
-    # ('msmarco', 'wan_time'): MAIN_WAN_AXIS,   # exactly these ticks. Log, as the configs span ~2 decades
-    # ('msmarco', 'wan_time'): (0.25, 25.0, (0.25, 1, 5, 25)),   # whole Pareto frontier (0.66 .. 10.87 s), no Coeus
-    # ('msmarco', 'wan_time'): (0.25, 256.0, (0.25, 1, 4, 16, 64, 256)),   # 6 ticks, x4 each: the whole frontier
-    #                                                            # (0.66 .. 15.4 s) and every method, Coeus' cheapest at 111.9 s
-    # ('msmarco', 'wan_time'): (0.5, 16.0, (0.5, 1, 2, 4, 8, 16)),   # 6 ticks, x2 each: frontier tops out at
-    #                                                            # 15.4 s, so its last marker is cut off at 16
-    ('msmarco', 'wan_time'): (0.1, 10.0, (0.1, 0.3, 0.7, 1.5, 4, 10)),   # 6 ticks, 1/2/5: the whole frontier
-    #                                                            # (0.66 .. 15.4 s) with room at the top, no Coeus
-    # ('msmarco', 'wan_time'): (0.6, 150.0, (0.6, 4, 25, 150)),  # every method has a point (Coeus' cheapest is 111.9 s)
-    # ('fever', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # and the cheap end would be squashed on a
-    ('fever', 'wan_time'): (0.1, 30.0, (0.1, 0.3, 1, 3, 10, 30)),   # 6 ticks: the whole frontier (0.229 .. 13.9 s)
-    #                                                            # and every method, Coeus' cheapest at 18.98 s
-    # ('fever', 'wan_time'): (0.1, 100.0, (0.1, 1, 10, 100)),    # whole Pareto frontier (0.229 .. 552.9 s: the top is
-    #                                                            # Coeus on answer relevancy, then Tree at 13.9 s on recall)
-    # ('fever', 'wan_time'): (0.2, 25.0, (0.2, 1, 5, 25)),       # every method has a point (Coeus' cheapest is 18.98 s);
-    #                                                            # loses the 552.9 s Coeus frontier point
-}                                             # linear axis. FEVER starts lower: its cheapest Bin (0.221 s,
-                                              # on the frontier) would be cut off at 0.3. A log axis can't
-                                              # start at 0
+    ('msmarco', 'wan_time'): (0.1, 10.0, (0.1, 0.3, 0.7, 1.5, 4, 10)),
+    ('fever', 'wan_time'): (0.1, 30.0, (0.1, 0.3, 1, 3, 10, 30)),
+}
 
 X_AXES = {              # (dataset, x key) -> (lo, hi, step): a plain (not log) x axis with these
     ('scifact', 'wan_time'): (0.0, 0.6, 0.2),   # limits and a tick every step. With LOG_X on, only for what
                                                 # X_LOG_AXES leaves out; with it off, for everything listed.
                                                 # Anything in neither falls back to EVEN_LOG_X_TICKS / LOG_X
-    ('msmarco', 'wan_time'): (0.0, 20.0, 4.0),  # LOG_X off: 6 ticks, the whole frontier (0.66 .. 15.4 s), no Coeus
-    ('fever', 'wan_time'): (0.0, 20.0, 4.0),    # LOG_X off: 6 ticks, the whole frontier (0.229 .. 13.9 s) and
-                                                # Coeus' cheapest (18.98 s), as on the log axis
+    ('msmarco', 'wan_time'): (0.0, 20.0, 4.0),
+    ('fever', 'wan_time'): (0.0, 20.0, 4.0),
 }
 
 X_LABELS = {                           # overrides g.label()
@@ -287,8 +266,7 @@ ROW_TICK_SIZE = g.TICK_SIZE               # tick labels in row mode
 ROW_DATASET_STRIP = 0.05          # width of the strip down the left that holds the dataset names, in inches
 ROW_DATASET_SIZE = g.FONT_SIZE            # the dataset names
 ROW_DATASET_WEIGHT = 'bold'      # 'normal' for regular Times New Roman
-ROW_LEGEND_ROWS = [['bins', 'tree', 'pacmann', 'coeus', 'tiptoe', 'global']]           # legend lines in row mode, LEGEND_ROWS-style; None takes g.METHOD_LEGEND_ROWS
-                                 # ('Bin  Tree', then 'PACMANN  Coeus  Tiptoe') and adds the frontier to
+ROW_LEGEND_ROWS = [['bins', 'tree', 'pacmann', 'global']]
                                  # the last line, unless that line already holds ROW_LEGEND_ROW_MAX entries
 ROW_LEGEND_ROW_MAX = 4
 
@@ -461,11 +439,8 @@ def x_label(x_key):
 
 def method_runs(nested_data, dataset, best_n=BEST_N):
     """{method: runs} for one dataset, cut down to the best_n picks per method when best_n is set."""
-    hidden = {m for m, show in (('tiptoe', SHOW_TIPTOE), ('coeus', SHOW_COEUS)) if not show}
     per_method = {}
     for method in g.METHOD_ORDER:
-        if method in hidden:
-            continue
         fixed = METHOD_FILTERS.get(method, {})
         runs = pu.get_runs(nested_data, method, dataset, k=K, **fixed)
         if best_n:
@@ -762,7 +737,7 @@ def legend_handle(entry):
 def combined_legend(fig, drawn, rows=None):
     """
     legend_rows() centred under the figure, one line per row ('Bin  Tree', then
-    'PACMANN  Coeus  Tiptoe  Pareto Frontier'). `drawn` is the methods with a point. Same layout as pu.method_legend, which can't
+    'PACMANN  Pareto Frontier'). `drawn` is the methods with a point. Same layout as pu.method_legend, which can't
     be used here because the frontier entry has to share a line with a method
     one: each line is its own legend, placed under the one before, since one
     legend can't centre a lone entry.

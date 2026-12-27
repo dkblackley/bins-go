@@ -4,7 +4,7 @@ Private Information Retrieval (PIR) for hybrid lexical-dense Retrieval-Augmented
 
 - **PILLAR-Bin** (`bins/`): inverted-index hash-bin retrieval in one round (`-vectors=true`, single DB storing doc IDs and embeddings) or two rounds (`-vectors=false`, ID DB followed by embedding DB).
 - **PILLAR-Tree** (`tree/`): three-stage hierarchical BM25 upper-bound tree traversal over Cuckoo-hashed PIR tables followed by private embedding retrieval and local cosine re-ranking.
-- **Baselines**: **PACMANN** (`Pacmann/`), **Tiptoe** (`tiptoe/`, `baselines/tiptoe/`), **Coeus** (`baselines/coeus/`), and non-private BM25/dense/hybrid baselines (`baselines.py`, `cmd/plain_baselines/`).
+- **Baseline**: **PACMANN** (`Pacmann/`), plus non-private BM25/dense/hybrid baselines (`baselines.py`, `cmd/plain_baselines/`).
 
 All three Piano-based schemes (**PILLAR-Bin**, **PILLAR-Tree**, and **PACMANN**) share a single underlying BatchPIR implementation in `pianopir/` using constant-work partial batch retrieval (`drop` mode).
 
@@ -12,7 +12,7 @@ All three Piano-based schemes (**PILLAR-Bin**, **PILLAR-Tree**, and **PACMANN**)
 
 ```text
 .
-├── main.go                       # Unified Go entry point (pir_app) for bins, tree, pacmann, tiptoe, index
+├── main.go                       # Unified Go entry point (pir_app) for bins, tree, pacmann, index
 ├── go.mod / go.sum               # Go module "pillar" (Go >= 1.24)
 ├── go_env.sh                     # Sources Go >= 1.24 and NGT cgo flags
 ├── setup_pacmann.sh              # Builds NGT (libngt.so) without sudo for PACMANN's gongt dependency
@@ -40,7 +40,6 @@ All three Piano-based schemes (**PILLAR-Bin**, **PILLAR-Tree**, and **PACMANN**)
 │   ├── make_doc_order.py         # Generates random and two-level k-means doc orderings
 │   └── build_bm25_qterms.py      # Builds per-query BM25 postings for bm25final ablation
 ├── Pacmann/                      # PACMANN baseline (graphann index + private graph walk over pianopir)
-├── tiptoe/                       # Optional real-HE Tiptoe Go wrapper (-tags tiptoe; stub by default)
 ├── diskstore/                    # Scratch mmap allocator and anonymous-RSS peak tracker (-noram)
 ├── globals/                      # Shared config structs, metadata types, and cosine similarity
 ├── cmd/
@@ -51,12 +50,7 @@ All three Piano-based schemes (**PILLAR-Bin**, **PILLAR-Tree**, and **PACMANN**)
 │   ├── prepare_dataset.py        # Converts raw corpora to corpus.jsonl, queries.jsonl, qrels/test.tsv
 │   ├── prep_tree.sh              # Builds Lucene index and PILLAR-Tree artifacts for a dataset
 │   └── prep_tree_ablation.sh     # Builds reordered/BM25 artifacts for tree ablations
-├── baselines/
-│   ├── common.py                 # Shared loaders, metrics, reranking, and metadata.json writer
-│   ├── setup_baselines.sh        # Optional SEAL 4.1.1 (Tiptoe) and SEAL 3.5.6 (Coeus opt2) builder
-│   ├── tiptoe/                   # Tiptoe offline clustering (preprocess_tiptoe.py) and simulator
-│   └── coeus/                    # Coeus TF-IDF/BM25 evaluator and cost model (run_coeus.py)
-├── plotting/
+└── plotting/
 │   ├── main.py                   # Entry point generating all paper figures (PLOTS=all|main|appendix|ablation)
 │   ├── globals.py                # Paths, dataset groups, Okabe-Ito colors, and matplotlib style
 │   ├── load_results.py           # Parallel metadata.json loader, client-storage filter, preproc/timing joins
@@ -68,10 +62,7 @@ All three Piano-based schemes (**PILLAR-Bin**, **PILLAR-Tree**, and **PACMANN**)
 │   ├── plot_*.py                 # Paper figures (main, appendix, and ablation)
 │   ├── tables.py                 # LaTeX tables (booktabs) for cost, crossover, latency, and ablations
 │   └── tree_ablation_table.py    # LaTeX table for PILLAR-Tree ablations
-└── third_party/simplepir/        # Vendored patched SimplePIR (fixes Go >= 1.24 cgo type-method rule)
 ```
-
-> **Note on `third_party/simplepir/`**: Upstream `github.com/henrycg/simplepir` defines methods on cgo types, which Go >= 1.24 rejects. `go.mod` redirects that module to the vendored patched copy in `third_party/simplepir/` (used by the optional Tiptoe wrapper).
 
 ## Prerequisites and Building
 
@@ -108,15 +99,6 @@ pip install faiss-cpu          # or faiss-gpu for embedding PCA and k-means clus
 
 For building PILLAR-Tree Lucene indexes (`datasets/prep_tree.sh`, `datasets/prep_tree_ablation.sh`), install **Java 21+** and `pyserini`.
 
-### 3. Optional real-HE baselines (SEAL)
-
-Simulated Tiptoe and Coeus runs need only Python. To build real SEAL-based binaries (`pir_app_tiptoe` with SEAL 4.1.1 and Coeus's `opt2` benchmark with SEAL 3.5.6; requires GCC >= 10):
-
-```bash
-./baselines/setup_baselines.sh tiptoe
-./baselines/setup_baselines.sh coeus
-```
-
 ## Running the End-to-End Sweep
 
 `run_PILLAR.sh` runs every stage sequentially on a single machine:
@@ -136,7 +118,7 @@ DATASETS_ROOT=../datasets RESULTS_DIR=../results ./run_PILLAR.sh
 
 ### Stages (`--stages s1,s2,...`)
 
-`build`, `prep`, `embed`, `index`, `tree-db`, `bins`, `tree`, `pacmann`, `tiptoe`, `coeus`, `baselines`, `docfetch`, `tree-abl-db`, `tree-abl`, `query-stats`, `plot`.
+`build`, `prep`, `embed`, `index`, `tree-db`, `bins`, `tree`, `pacmann`, `baselines`, `docfetch`, `tree-abl-db`, `tree-abl`, `query-stats`, `plot`.
 
 ### Runner options & environment variables
 
@@ -144,7 +126,7 @@ DATASETS_ROOT=../datasets RESULTS_DIR=../results ./run_PILLAR.sh
 |---|---|---|
 | `--datasets "..."` | all 7 | Space- or comma-separated dataset names (also accepted positionally) |
 | `--stages s1,s2,...` | all stages | Comma-separated stages to execute |
-| `--list [method] [ds]` | — | Print configs for `bins`, `tree`, `pacmann`, `tiptoe`, `coeus`, or `tree-abl` |
+| `--list [method] [ds]` | — | Print configs for `bins`, `tree`, `pacmann`, or `tree-abl` |
 | `--max-configs N` | `0` (all) | Cap configs executed per `(stage, dataset)` |
 | `--simulate 0\|1` | `0` | Pass `-simulate` to `pir_app` |
 | `--noram 0\|1` | `0` | Pass `-noram` to `pir_app` |
@@ -154,7 +136,6 @@ DATASETS_ROOT=../datasets RESULTS_DIR=../results ./run_PILLAR.sh
 | `RESULTS_DIR` | `../results` | Output root for run directories |
 | `WORKERS` | `$(nproc)` | CPU worker count passed to `-pir-threads` and Python scripts |
 | `PIR_APP` | `./pir_app` | Path to the compiled `pir_app` binary |
-| `OPT2_BIN` | unset | Optional path to Coeus `matmult/bin/opt2` server-time benchmark |
 
 ### Uniform Parameter Grids
 
@@ -163,8 +144,6 @@ Every dataset (`msmarco`, `nq`, `fever`, `msmarco-v2-25m`, `msmarco-v2-50m`, `ms
 - **PILLAR-Bin** (`bins`): `vec∈{true,false} × binSize × docsPerBin`, plus a `vec0` batch/round sweep pruned only by `vb <= 8*dpb && vb*(vr-1) < 8*dpb && vb <= 2*n/16`.
 - **PILLAR-Tree** (`tree`): defined in `tree_sweep_grid.sh` (uniform anchor `B=32, r=32, s=8, L=100, q=4, c=128` plus pool grid and low-target anchor fill; SciFact anchor `B=16, r=8, s=4, L=20, q=8, c=20`).
 - **PACMANN** (`pacmann`): 76 identical `(steps, neighb)` pairs on every dataset.
-- **Tiptoe** (`tiptoe`): `dpc∈{250,2500,40000} × ma∈{1,2} × bundle∈{40,320} × hint∈{125,500} × prec∈{fp32,fp8,fp1}` on every dataset.
-- **Coeus** (`coeus`): `F∈{8192,32768,262144} × tf∈{raw,log,lognorm,bm25}` on every dataset.
 
 ## Generating Figures and Tables
 
@@ -188,13 +167,13 @@ All flags defined in `main.go`, grouped by component.
 
 | Flag | Default | Description |
 |---|---|---|
-| `-t` | `bins` | Method: `bins`, `tree`, `pacmann`, `tiptoe`, or `index` (build Bluge index and exit) |
+| `-t` | `bins` | Method: `bins`, `tree`, `pacmann`, or `index` (build Bluge index and exit) |
 | `-name` | `msmarco` | Dataset name (`msmarco`, `scifact`, `nq`, `fever`, `msmarco-v2`, `msmarco-v2-25m`, `msmarco-v2-50m`) |
 | `-dataset` | `../datasets` | Root directory containing datasets and indexes |
 | `-n` | `8841823` | Number of documents/vectors in DB |
 | `-k` | `10` | Number of results to return |
 | `-dim` | `192` | Embedding dimensionality |
-| `-max-queries` | `0` | Maximum queries to execute (`0` = all; `tree`, `tiptoe`) |
+| `-max-queries` | `0` | Maximum queries to execute (`0` = all; `tree`) |
 | `-debug` | `0` | Log verbosity (`-1` errors, `0` info, `1` debug, `2` trace) |
 | `-outFile` | `results` | Output filename stem (`<outFile>.json`, `<outFile>_reRank.json`) |
 | `-outDir` | `.` | Output directory for JSON results and `metadata.json` |
@@ -275,14 +254,6 @@ All flags defined in `main.go`, grouped by component.
 | `-cuckoo-cache-dir` | `""` | Persistent cache directory for Cuckoo tables |
 | `-treeVariant` | `""` | Ablation variant: `[clustered\|random\|kmeans][-bm25final\|-centroid]` |
 | `-bm25-dir` | `""` | Directory of postings from `tree/build_bm25_qterms.py` (`*bm25final`) |
-
-### Tiptoe flags (`-t tiptoe`, built with `-tags tiptoe`)
-
-| Flag | Default | Description |
-|---|---|---|
-| `-tiptoe-dir` | `""` | Preprocessed Tiptoe directory from `baselines/tiptoe/preprocess_tiptoe.py` |
-| `-tiptoe-emb-hint-mb` | `500` | Ranking-service hint size target in MB |
-| `-tiptoe-url-hint-mb` | `100` | URL-service hint size target in MB |
 
 ## License
 

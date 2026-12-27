@@ -52,15 +52,10 @@ import plot_utils as pu
 SCORE = os.environ.get('SCORE', 'mrr')   # x axis: 'mrr' (MRR@10) or 'recall' (Recall@10)
 K = g.K_MAIN
 DATASETS = ['msmarco', 'fever']        # add more here (and to FIGURE_GROUPS)
-METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']   # line / legend order
-SHOW_TIPTOE = True                      # True: Tiptoe drawn too
-SHOW_COEUS = True                       # True: Coeus drawn too
+METHODS = ['bins', 'tree', 'pacmann']   # line / legend order
 BINS_FILTER = {}                         # e.g. {'vec': 1}: only single-DB bins runs
 ROWS = ['wan_time']                      # y key of each panel row, e.g. ['wan_time', 'client_storage_mb']
 MIN_MRR = 0.01                           # drop runs whose rounded-down MRR@10 is below this (0 = keep all)
-SINGLE_POINT = {'coeus'}                 # methods drawn as ONE point (their best SCORE, ties to the lower WAN) instead of
-                                         # a line; Coeus's WAN barely changes, so its line is just flat. The other
-                                         # picks stay in the table. set() = every method gets its line
 
 # ---- targets
 STEP = 0.05                  # gap between targets
@@ -226,7 +221,7 @@ GRID = True
 
 LEGEND = True
 LEGEND_ON = None             # None = under every figure
-LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'tiptoe', 'coeus']]   # two balanced rows that fit inside the figure width
+LEGEND_ROWS = [['bins', 'tree'], ['pacmann']]   # two balanced rows that fit inside the figure width
 LEGEND_MARKER_SIZE = g.MARKER_SIZE
 LEGEND_STYLE = dict(fontsize=g.LEGEND_SIZE, columnspacing=0.8)   # on top of g.LEGEND_STYLE and g.METHOD_LEGEND_STYLE
 
@@ -264,8 +259,7 @@ use_score(SCORE)
 
 
 def _methods():
-    off = {m for m, on in (('tiptoe', SHOW_TIPTOE), ('coeus', SHOW_COEUS)) if not on}
-    return [m for m in METHODS if m not in off]
+    return list(METHODS)
 
 
 # ======================================================================
@@ -365,16 +359,7 @@ def run_x(r):
 
 
 def filter_picks(rows, dataset, method):
-    """fixed_sweep hook: for SINGLE_POINT methods, hide every pick but the best-scoring one (kept in the table)"""
-    if method not in SINGLE_POINT:
-        return rows
-    picked = [p for _, _, p in rows if p is not None]
-    if not picked:
-        return rows
-    best = max(picked, key=lambda p: (p[SCORE], -p['wan_time']))
-    keep = next(i for i, (_, _, p) in enumerate(rows) if p is best)   # once: with AGG 'min' the same run can be
-    return [(t, c, p if p is None or i == keep else dict(p, _hidden=True))   # the pick at several targets (copies,
-            for i, (t, c, p) in enumerate(rows)]                            # so the shared run isn't marked)
+    return rows
 
 
 def point_x(t, pick):

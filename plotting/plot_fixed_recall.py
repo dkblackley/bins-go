@@ -33,7 +33,7 @@ import plot_utils as pu
 
 K = g.K_MAIN
 DATASETS = g.PAPER_DATASETS
-METHODS = ['bins', 'tree', 'pacmann']   # None = g.METHOD_ORDER (Tiptoe / Coeus too)
+METHODS = ['bins', 'tree', 'pacmann']   # None = g.METHOD_ORDER
 BINS_FILTER = {}                        # e.g. {'vec': 1}: only single-DB bins runs
 ROWS = ['wan_time']                     # y key of each panel row, e.g. ['wan_time', 'client_storage_mb']
 NEED = ['mrr', 'recall']                # keys a run must have to be used at all (ROWS are added)

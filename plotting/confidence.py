@@ -12,14 +12,14 @@ judge adds its own, which the per-query spread already contains.
 
 Per-query sources, read from the run's folder (run['results_dir']/run['folder']):
     mrr, recall              results_reRank.json ({qid: [doc, ...]}) + the dataset's qrels (g.QRELS_FILES),
-                             results.json for g.MRR_FROM_PRE_RERANK methods' mrr (what load_results loads)
+                             results.json for pre-rerank metrics
     mrr_pre_rerank,          results.json
     recall_pre_rerank
     mrr_reranked             results_reRank.json
     faithfulness,            rag_ragas_<method>_k<k>.csv (rag-eval/RAG.py), else ragas_output*.csv
     answer_relevancy
 
-Scores follow main.go's calcMRR / calcRecall (and baselines/common.py): queries with no relevant doc in the qrels
+Scores follow main.go's calcMRR / calcRecall: queries with no relevant doc in the qrels
 are left out, no cut at k (the files already hold the final list). The recomputed mean is checked against the
 loaded value and a gap above g.CI_MISMATCH_TOL is logged: usually the wrong qrels, or a RAGAS CSV that holds more
 queries than the score in metadata.json (a full-set run part-way through a 1000-query sample's CSV).
@@ -60,7 +60,7 @@ def qrels_path(dataset):
 
 
 def qrels(dataset):
-    """qid -> set of relevant doc ids (score > 0), as bins.LoadQrels / baselines/common.py read them."""
+    """qid -> set of relevant doc ids (score > 0), matching bins.LoadQrels."""
     if dataset not in _QRELS:
         path, rel = qrels_path(dataset), defaultdict(set)
         if not os.path.exists(path):
@@ -85,7 +85,7 @@ def run_dir(run):
 
 
 def ranking_file(run, key):
-    if key in ('mrr_pre_rerank', 'recall_pre_rerank') or (key == 'mrr' and run['method'] in g.MRR_FROM_PRE_RERANK):
+    if key in ('mrr_pre_rerank', 'recall_pre_rerank'):
         return 'results.json'
     return 'results_reRank.json'
 

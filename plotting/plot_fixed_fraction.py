@@ -52,9 +52,7 @@ METRIC = os.environ.get('METRIC', 'wan_time')     # the one cost reported AND mi
 FRACTIONS = [0.50, 0.75, 0.90, 0.95]
 REFERENCE = 'Dense'                               # baselines.json key: 'Dense' (exact dense), 'BM25', 'HybridRRF'
 DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
-METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']   # bar order, left to right
-SHOW_TIPTOE = False            # False: Tiptoe left out of the figures, legend and terminal tables
-SHOW_COEUS = False             # False: Coeus left out the same way
+METHODS = ['bins', 'tree', 'pacmann']   # bar order, left to right
 RULE = 'at_least'             # 'at_least': every config scoring >= T counts (lowest METRIC wins);
                               # 'match': only configs scoring within T +/- TOL (like plot_fixed_mrr.py)
 TOL = pu.TOL                  # RULE = 'match' only: window on the raw score, T +/- TOL ...
@@ -91,11 +89,11 @@ FILL_ALPHA = 0.92             # bar fill opacity (1 = solid)
 EDGE = 'darker'               # bar outline: 'darker' (the fill, darkened), 'white', a colour, or None
 EDGE_DARKEN = 0.7             # with EDGE = 'darker': 1 = the fill colour, 0 = black
 EDGE_WIDTH = 0.5
-HATCHES = None                # e.g. {'bins': '', 'tree': '//', 'pacmann': '\\\\', 'tiptoe': '..', 'coeus': 'xx'}
+HATCHES = None                # e.g. {'bins': '', 'tree': '//', 'pacmann': '\\\\'}
                               # (for greyscale printing); None = no hatching
 WIN_EDGE = 1.2                # black outline of the best bar at each percentage (0 = no highlight)
 WIN_EDGE_COLOR = 'black'
-WIN_MARKER = None             # also a small marker over the best bar, e.g. 'v' or '*' (Coeus is black, so its
+WIN_MARKER = None             # also a small marker over the best bar, e.g. 'v' or '*'
 WIN_MARKER_SIZE = 3.5         # outline alone doesn't show); None = outline only
 SHOW_VALUES = False           # the value over each bar
 VALUE_SIZE = 6
@@ -151,9 +149,7 @@ REF_KEY = {'mrr': 'MRR@10', 'recall': 'Recall@10'}
 # ======================================================================
 
 def methods_shown():
-    """METHODS minus the baselines switched off (SHOW_TIPTOE / SHOW_COEUS)"""
-    off = {m for m, on in (('tiptoe', SHOW_TIPTOE), ('coeus', SHOW_COEUS)) if not on}
-    return [m for m in METHODS if m not in off]
+    return list(METHODS)
 
 
 def reference(d, score):
@@ -511,7 +507,7 @@ def make_plots(nested_data, score=None, metric=None, datasets=None):
     score, metric = score or SCORE, metric or METRIC
     assert score in SCORE_LABEL, f"score must be 'mrr' or 'recall', not {score!r}"
     datasets = list(datasets or DATASETS)
-    R = pu.runs_from(nested_data)   # own copy: Tiptoe token in WAN, Tiptoe/Coeus storage, k = K_MAIN, MIN_MRR
+    R = pu.runs_from(nested_data)
     results, text = {}, []
     for d in datasets:
         res = compute(R, d, score, metric)

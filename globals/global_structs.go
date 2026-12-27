@@ -15,7 +15,7 @@ type Args struct {
 	DataName          string
 	Dimensions        uint
 	DBSize            uint
-	MaxQueries        int // 0 = all queries (tree, tiptoe)
+	MaxQueries        int // 0 = all queries (tree)
 	DebugLevel        int
 	OutFile           string
 	OutDir            string
@@ -28,7 +28,6 @@ type Args struct {
 	Bins    BinsConf
 	Pacmann PacmannConf
 	Tree    TreeConf
-	Tiptoe  TiptoeConf
 }
 
 type BinsConf struct {
@@ -87,12 +86,6 @@ type TreeConf struct {
 	CuckooCacheDir      string
 	TreeVariant         string
 	BM25Dir             string
-}
-
-type TiptoeConf struct {
-	Dir       string
-	EmbHintMB int
-	URLHintMB int
 }
 
 type Vectors struct {

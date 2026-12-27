@@ -6,7 +6,7 @@ tables (plotting/tables.py) only need metadata.json locally, not the per-query r
     python query_stats.py --datasets msmarco scifact --workers 16
     python query_stats.py --roots ../results_simulated --force
 
-For every <root>/<folder> (also <root>/h3_lf*/<folder>) of bins / tree / pacmann / tiptoe / coeus at k=10 that has a
+For every <root>/<folder> (also <root>/h3_lf*/<folder>) of bins / tree / pacmann at k=10 that has a
 metadata.json and its ranking files, against the dataset's qrels (the same files main.go and confidence.py use):
 
   QS_NumScored                 queries with qrels (the ones MRR / Recall average over)
@@ -21,8 +21,7 @@ metadata.json and its ranking files, against the dataset's qrels (the same files
   QS_Version, QS_SourceMTime   what was computed from what; a run is skipped next time unless its ranking file
                                changed, the version changed, or --force
 
-Ranking files: MRR from results_reRank.json, except Tiptoe / Coeus, whose MRR is their own returned list
-(results.json, plotting's MRR_FROM_PRE_RERANK); Recall always from results_reRank.json.
+Ranking files: MRR and Recall are read from results_reRank.json.
 
 With --sidecar-datasets (default scifact), also writes <folder>/query_scores.json = {"qids": [...], "rr": [...],
 "recall": [...]} (4 dp) for those datasets: tables.py's held-out selection and paired tests need every
@@ -50,8 +49,7 @@ ROOTS = ['../results_simulated', '../results']
 DATASETS_ROOT = os.environ.get('DATASETS_ROOT', '../datasets')
 # as plotting/globals.py QRELS_FILES (relative to DATASETS_ROOT); others: <dataset>/qrels/test.tsv
 QRELS_FILES = {'msmarco': 'msmarco/qrels/qrels.dev.tsv', 'scifact': 'scifact/qrels/test.tsv'}
-PRE_RERANK_MRR = {'tiptoe', 'coeus'}
-NAME = re.compile(r'^(bins|tree|pacmann|tiptoe|coeus)_(?:vec\d_|grid_)?([a-z0-9-]+?)_(?:k10_|c\d|b\d)')
+NAME = re.compile(r'^(bins|tree|pacmann)_(?:vec\d_|grid_)?([a-z0-9-]+?)_(?:k10_|c\d|b\d)')
 BUCKETS = [('1to10', 1, 10), ('11to1000', 11, 1000), ('Over1000', 1001, None)]
 BOOT, SEED, STALE_TOL = 2000, 0, 0.005
 
@@ -115,7 +113,7 @@ def process(task):
     try:
         if time.time() - os.path.getmtime(meta_p) < args['min_age']:
             return path, 'too new'
-        rr_file = os.path.join(path, 'results.json' if method in PRE_RERANK_MRR else 'results_reRank.json')
+        rr_file = os.path.join(path, 'results_reRank.json')
         rc_file = os.path.join(path, 'results_reRank.json')
         if not (os.path.exists(rr_file) and os.path.exists(rc_file)):
             return path, 'no ranking files'
@@ -138,7 +136,7 @@ def process(task):
         lo, hi = interval(rr)
         rlo, rhi = interval(rc)
         try:
-            stale = abs(m_rr - float(meta.get('MRRPreReRank' if method in PRE_RERANK_MRR else 'MRR'))) > STALE_TOL
+            stale = abs(m_rr - float(meta.get('MRR'))) > STALE_TOL
         except (TypeError, ValueError):
             stale = False
         meta.update({'QS_Version': VERSION, 'QS_SourceMTime': src, 'QS_NumScored': str(len(qids)),

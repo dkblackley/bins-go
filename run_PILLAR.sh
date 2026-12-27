@@ -4,9 +4,9 @@
 # Usage:
 #   ./run_PILLAR.sh [options] [dataset ...]
 #   ./run_PILLAR.sh --datasets "scifact" --stages bins,tree,pacmann --simulate 1
-#   ./run_PILLAR.sh --list [bins|tree|pacmann|tiptoe|coeus|tree-abl] [dataset]
+#   ./run_PILLAR.sh --list [bins|tree|pacmann|tree-abl] [dataset]
 #
-# Stages (default: build,prep,embed,index,tree-db,bins,tree,pacmann,tiptoe,coeus,baselines,docfetch,tree-abl-db,tree-abl,query-stats,plot):
+# Stages (default: build,prep,embed,index,tree-db,bins,tree,pacmann,baselines,docfetch,tree-abl-db,tree-abl,query-stats,plot):
 #   build        compile pir_app, docfetch, and plain_baselines
 #   prep         download and convert datasets into $DATASETS_ROOT/<d>
 #   embed        encode corpus and query embeddings with intfloat/e5-base-v2 + PCA-192
@@ -15,8 +15,6 @@
 #   bins         run the PILLAR-Bin sweep (vec1, vec0, and vec0 batch/round sweep)
 #   tree         run the PILLAR-Tree sweep (from tree_sweep_grid.sh)
 #   pacmann      run the PACMANN sweep
-#   tiptoe       preprocess and evaluate the Tiptoe baseline sweep
-#   coeus        run the Coeus baseline sweep
 #   baselines    run non-private BM25 / dense / hybrid baselines
 #   docfetch     measure plaintext document-fetch latency
 #   tree-abl-db  build extra PILLAR-Tree ablation artifacts
@@ -32,7 +30,6 @@
 #   RESULTS_DIR    output root for run directories (default: ../results)
 #   WORKERS        CPU worker count (default: nproc)
 #   PIR_APP        path to pir_app binary (default: ./pir_app)
-#   OPT2_BIN       optional path to Coeus matmult/bin/opt2 benchmark
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +41,7 @@ WORKERS="${WORKERS:-$(nproc)}"
 PIR_APP="${PIR_APP:-./pir_app}"
 
 DEFAULT_DATASETS=(msmarco scifact nq fever msmarco-v2-25m msmarco-v2-50m msmarco-v2)
-ALL_STAGES="build,prep,embed,index,tree-db,bins,tree,pacmann,tiptoe,coeus,baselines,docfetch,tree-abl-db,tree-abl,query-stats,plot"
+ALL_STAGES="build,prep,embed,index,tree-db,bins,tree,pacmann,baselines,docfetch,tree-abl-db,tree-abl,query-stats,plot"
 
 DATASETS=()
 STAGES="$ALL_STAGES"
@@ -216,35 +213,9 @@ emit_pacmann_grid() {
     done
 }
 
-# Emits one line per tiptoe config (identical on every dataset): "<dpc> <ma> <bundle> <hint> <prec>"
-emit_tiptoe_grid() {
-    local dpc ma bundle hint prec
-    for dpc in 250 2500 40000; do
-        for ma in 1 2; do
-            for bundle in 40 320; do
-                for hint in 125 500; do
-                    for prec in fp32 fp8 fp1; do
-                        echo "$dpc $ma $bundle $hint $prec"
-                    done
-                done
-            done
-        done
-    done
-}
-
-# Emits one line per coeus config (12 identical configs on every dataset): "<F> <tf> <out_name>"
-emit_coeus_grid() {
-    local d="$1" F tf
-    for F in 8192 32768 262144; do
-        for tf in raw log lognorm bm25; do
-            echo "$F $tf coeus_${d}_k10_f${F}_tf${tf}"
-        done
-    done
-}
-
 if [[ "$LIST_MODE" == 1 ]]; then
-    methods=("${LIST_METHOD:-bins tree pacmann tiptoe coeus tree-abl}")
-    [[ -z "$LIST_METHOD" ]] && methods=(bins tree pacmann tiptoe coeus tree-abl)
+    methods=("${LIST_METHOD:-bins tree pacmann tree-abl}")
+    [[ -z "$LIST_METHOD" ]] && methods=(bins tree pacmann tree-abl)
     for m in "${methods[@]}"; do
         for d in "${DATASETS[@]}"; do
             echo "=== $m ($d) ==="
@@ -254,8 +225,6 @@ if [[ "$LIST_MODE" == 1 ]]; then
                         echo "B=${B_ARR[$i]} r=${R_ARR[$i]} s=${S_ARR[$i]} L=${L_ARR[$i]} q=${QWORDS_ARR[$i]} c=${KCAND_ARR[$i]}"
                       done ;;
                 pacmann) emit_pacmann_grid "$d" ;;
-                tiptoe) emit_tiptoe_grid ;;
-                coeus) emit_coeus_grid "$d" ;;
                 tree-abl)
                     source "$REPO_ROOT/tree_ablation_grid.sh"
                     build_treeabl_grid "$d"
@@ -412,58 +381,6 @@ if has_stage pacmann; then
             count=$((count + 1))
             if (( MAX_CONFIGS > 0 && count >= MAX_CONFIGS )); then break; fi
         done < <(emit_pacmann_grid "$d")
-    done
-fi
-
-if has_stage tiptoe; then
-    echo "==> Stage: tiptoe"
-    for d in "${DATASETS[@]}"; do
-        n=$(dataset_docs "$d")
-        fmt="txt"
-        (( n >= 20000000 )) && fmt="npy"
-        count=0
-        while read -r dpc ma bundle hint prec; do
-            tdir="$DATASETS_ROOT/tiptoe/${d}_dpc${dpc}_m${ma}_b${bundle}"
-            if [[ ! -s "$tdir/tiptoe_meta.json" ]]; then
-                run_cmd python3 baselines/tiptoe/preprocess_tiptoe.py \
-                    --dataset "$DATASETS_ROOT" --name "$d" --out "$tdir" \
-                    --docs-per-cluster "$dpc" --multi-assign "$ma" --bundle-size "$bundle" \
-                    --format "$fmt" --workers "$WORKERS" \
-                    --kmeans-cache "$DATASETS_ROOT/tiptoe/_kmeans_cache"
-            fi
-            if [[ -s "$tdir/tiptoe_meta.json" ]]; then
-                C=$(python3 -c "import json; print(json.load(open('$tdir/tiptoe_meta.json'))['num_clusters'])")
-                sfx=""
-                [[ "$prec" != fp32 ]] && sfx="_$prec"
-                if already_done "$RESULTS_DIR/tiptoe_${d}_c${C}_m${ma}_b${bundle}_h${hint}_k10${sfx}"; then
-                    continue
-                fi
-            fi
-            run_cmd python3 baselines/tiptoe/simulate_tiptoe.py \
-                --dataset "$DATASETS_ROOT" --name "$d" --tiptoe-dir "$tdir" \
-                --k 10 --emb-hint-mb "$hint" --precision "$prec" \
-                --results-root "$RESULTS_DIR" --workers "$WORKERS"
-            count=$((count + 1))
-            if (( MAX_CONFIGS > 0 && count >= MAX_CONFIGS )); then break; fi
-        done < <(emit_tiptoe_grid)
-    done
-fi
-
-if has_stage coeus; then
-    echo "==> Stage: coeus"
-    for d in "${DATASETS[@]}"; do
-        count=0
-        while read -r F tf name; do
-            out="$RESULTS_DIR/$name"
-            if already_done "$out"; then continue; fi
-            cmd=(python3 baselines/coeus/run_coeus.py --dataset "$DATASETS_ROOT" --name "$d"
-                 --k 10 --features "$F" --tf "$tf" --results-root "$RESULTS_DIR"
-                 --token-cache "$DATASETS_ROOT/coeus_tokens")
-            if [[ -n "${OPT2_BIN:-}" ]]; then cmd+=(--opt2-bin "$OPT2_BIN" --parallelism "$WORKERS"); fi
-            run_cmd "${cmd[@]}"
-            count=$((count + 1))
-            if (( MAX_CONFIGS > 0 && count >= MAX_CONFIGS )); then break; fi
-        done < <(emit_coeus_grid "$d")
     done
 fi
 

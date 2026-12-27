@@ -6,8 +6,7 @@ title, axis labels and legend, for use by itself:
 
 The data and the axes come from plot_pareto_vs_latency.py (imported as pv), so
 this figure always matches the same panel of the comparison figure: the same
-picks (pv.BEST_N, ranked by pv.SELECT_COST, pv.METHOD_FILTERS), the same methods (pv.SHOW_TIPTOE /
-pv.SHOW_COEUS), the same log WAN-latency axis (pv.X_LOG_AXES / pv.X_AXES /
+picks (pv.BEST_N, ranked by pv.SELECT_COST, pv.METHOD_FILTERS), the same log WAN-latency axis (pv.X_LOG_AXES / pv.X_AXES /
 pv.LOG_X) and its label (pv.SUP_X_LABELS + pv.X_LOG_SUFFIX), and the same y
 ranges and tick steps (pv.Y_LIMS / pv.Y_TICK_STEPS / pv.Y_GROW, through
 pv.y_range). Change those there. What is set here is the look of a figure
@@ -63,7 +62,7 @@ SERVER_TIME_IN_WAN = True
                         # (load_results.with_server_time, on a copy, so other plots stay network-only), as the
                         # comparison figure draws it; runs with no real server time are dropped. False:
                         # network only. Applied in make_plots, so it holds from main.py too
-# Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS, pv.SHOW_TIPTOE, pv.SHOW_COEUS
+# Which runs: pv.BEST_N, pv.SELECT_COST, pv.METHOD_FILTERS
 
 FIG_NAME = 'pareto_{dataset}_{y}_vs_{x}'   # figures/<this>.pdf, so one dataset or one pair of
                                            # metrics at a time doesn't overwrite the last figure
@@ -222,7 +221,7 @@ Y_LABEL_Y = 0.34        # height of the y axis name up the plot (0 = bottom, 1 =
 SHOW_ARROWS = True      # add the better-direction arrow to each axis label, as in the grids
 
 LEGEND = True
-LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'coeus', 'tiptoe', 'global']]
+LEGEND_ROWS = [['bins', 'tree'], ['pacmann', 'global']]
 # one centred legend line per row, under the figure, in place of pu.method_legend's
 # g.METHOD_LEGEND_ROWS. An entry is a method (labelled from g.METHOD_LEGEND_LABELS) or
 # 'global' (the GLOBAL_FRONTIER line). An entry nothing was drawn for is skipped and an

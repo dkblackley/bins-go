@@ -26,21 +26,7 @@ from matplotlib.patches import Circle, Polygon
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.normpath(os.path.join(_HERE, '..'))
 RESULTS_DIR = os.environ.get('RESULTS_DIR', os.path.normpath(os.path.join(_REPO_ROOT, '..', 'results')))
-# Several directories can be given separated by ':' (os.pathsep), e.g.:
-#   RESULTS_DIR=/data/results:/data/tiptoe:/data/coeus python main.py
-
-# Searched in addition to RESULTS_DIR for baseline outputs (relative to this file).
-# Override with EXTRA_RESULTS_DIRS=a:b, or '' to read RESULTS_DIR only.
-EXTRA_RESULTS_DIR = os.environ.get('EXTRA_RESULTS_DIRS', os.pathsep.join([
-    '../../../../datasets/tiptoe',
-    '../../../../datasets/coeus',
-    '../../../../datasets/results',
-]))
-EXTRA_RESULTS_DIRS = [os.path.normpath(os.path.join(_HERE, d))
-                      for d in EXTRA_RESULTS_DIR.split(os.pathsep) if d]
-
 RESULTS_DIRS = [d for d in RESULTS_DIR.split(os.pathsep) if d]
-EXTRA_METHODS = os.environ.get('EXTRA_METHODS', 'tiptoe coeus').split()
 
 # Simulated runs (-simulate): same quality, bytes, LAN/WAN, and client storage as real runs, with server
 # timings recorded as -1 (loaded as NaN).
@@ -60,12 +46,6 @@ REAL_FALLBACK = os.environ.get('REAL_FALLBACK', '1') != '0'
 GRID_METHODS = ('bins', 'pacmann', 'tree')
 # Load vec0 client-storage sweep runs (bins_vec0_..._vb<B>_vr<R>_ib<I>) alongside regular PILLAR-Bin configs.
 INCLUDE_VEC0_SWEEP = os.environ.get('INCLUDE_VEC0_SWEEP', '1') != '0'
-# Methods left out of every client-storage comparison: their client_storage_mb is set to NaN at load time (the reported
-# value stays in client_storage_mb_reported), so any plot or table with client storage on an axis skips them and every
-# other metric keeps them. Tiptoe (centroids only: 0.001-17 MB; it downloads a 35-42 MB token per query instead) and
-# Coeus (a 0.19 MB secret key; it sends 5-814 MB per query) dominate client storage outright, which hides the
-# PILLAR vs PACMANN comparison. STORAGE_EXCLUDE_METHODS="" puts them back.
-STORAGE_EXCLUDE_METHODS = os.environ.get('STORAGE_EXCLUDE_METHODS', 'tiptoe coeus').split()
 
 # Runs of ANY method whose client storage is >= MAX_CLIENT_FRACTION x the dataset's embedding DB (EMBED_DB_MB) are
 # dropped by load_results(): at that point the client might as well download the embeddings. The default (1.0) drops
@@ -103,8 +83,6 @@ EMBED_DB_MB = {
 # PILLAR-Tree the per-stage refresh counts every tree run records (Stage<N>TotalPreProc x Stage<N>DBSizeInBytesMB).
 # Older PILLAR-Bin / PACMANN runs recorded no count: PREPROC_MISSING='drop' (default) leaves them out so no method is
 # compared with its refreshes against one without; 'keep' keeps them online-only (and logs how many).
-# Tiptoe: INCLUDE_PREPROC=1 also adds its per-query token's WAN / LAN (TiptoeOffline*Time); the token's bytes are
-# always in its comm_kb. Coeus has no offline phase.
 INCLUDE_PREPROC = os.environ.get('INCLUDE_PREPROC', '1') == '1'
 PREPROC_MISSING = os.environ.get('PREPROC_MISSING', 'drop')
 # SERVER_TIME_IN_NET (off by default since 2026-12-07; SERVER_TIME_IN_NET=1 turns it on for every plot): wan_time /
@@ -122,7 +100,7 @@ WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only 
 # Paths to datasets and tree artifacts; override with DATASETS_ROOT / TREE_DATA_DIR.
 DATASETS_ROOT = os.environ.get('DATASETS_ROOT', os.path.normpath(os.path.join(_REPO_ROOT, '..', 'datasets')))
 TREE_DATA_DIR = os.environ.get('TREE_DATA_DIR', os.path.normpath(os.path.join(_REPO_ROOT, 'data')))
-# The qrels each dataset's MRR / Recall were computed with (main.go GetDatasets, baselines/common.py), relative to
+# The qrels each dataset's MRR / Recall were computed with (main.go GetDatasets), relative to
 # DATASETS_ROOT. A dataset not listed uses the generic layout <dataset>/qrels/test.tsv (nq, fever, msmarco-v2, ...).
 QRELS_FILES = {
     'msmarco':        'msmarco/qrels/qrels.dev.tsv',
@@ -170,24 +148,12 @@ BINS_FIXED_BS = {'msmarco': 1000000, 'scifact': 5000}  # bin size when sweeping 
 # ORDER, NAMES, COLOURS (Okabe-Ito)
 # ==========================================
 
-# Additional private baselines (set to [] to omit from comparison plots).
-EXTRA_BASELINES = ['coeus', 'tiptoe']
+METHOD_ORDER = ['bins', 'tree', 'pacmann']   # order of lines, bars and legend entries
 
-METHOD_ORDER = ['bins', 'tree', 'pacmann'] + EXTRA_BASELINES   # order of lines, bars and legend entries
-
-METHOD_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN',
-                 'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
-METHOD_COLORS = {'bins': '#009E73', 'tree': '#E69F00', 'pacmann': '#0072B2',
-                 'coeus': '#111111', 'tiptoe': '#CC79A7'}
-METHOD_MARKERS = {'bins': 's', 'tree': '^', 'pacmann': 'o', 'coeus': 'v', 'tiptoe': 'D'}
-METHOD_HATCHES = {'bins': '///', 'tree': 'xxx', 'pacmann': '',
-                  'coeus': '\\\\', 'tiptoe': '...'}   # greyscale-safe second channel
-
-# Methods whose 'mrr' is read from MRRPreReRank instead of MRR: the local
-# cosine rerank is part of our pipeline, not theirs, so they are compared on
-# the list they actually return. 'mrr_pre_rerank' keeps the same value and the
-# reranked number is still loaded as 'mrr_reranked' (see load_results.py)
-MRR_FROM_PRE_RERANK = {'coeus', 'tiptoe'}
+METHOD_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN'}
+METHOD_COLORS = {'bins': '#009E73', 'tree': '#E69F00', 'pacmann': '#0072B2'}
+METHOD_MARKERS = {'bins': 's', 'tree': '^', 'pacmann': 'o'}
+METHOD_HATCHES = {'bins': '///', 'tree': 'xxx', 'pacmann': ''}   # greyscale-safe second channel
 
 # Primary datasets for multi-dataset figures.
 PAPER_DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m']
@@ -341,9 +307,9 @@ LEGEND_STYLE = dict(frameon=False, fontsize=LEGEND_SIZE, handlelength=1.0,
 
 # The method legend (pu.method_legend), used by every plot with a line or bar
 # per method: under the figure, one line per row, each line centred
-METHOD_LEGEND_ROWS = [['bins', 'tree'], ['pacmann'] + EXTRA_BASELINES]
+METHOD_LEGEND_ROWS = [['bins', 'tree'], ['pacmann']]
 METHOD_LEGEND_LABELS = {'bins': 'PILLAR-Bin (Ours)', 'tree': 'PILLAR-Tree (Ours)',
-                        'pacmann': 'PACMANN', 'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
+                        'pacmann': 'PACMANN'}
 METHOD_LEGEND_STYLE = dict(fontsize=15, columnspacing=0.25,   # columnspacing in font-size units
                            borderpad=0, borderaxespad=0)      # no padding, so the lines sit close
 METHOD_LEGEND_LINE_GAP = 2   # gap above each line (and under the figure), in points

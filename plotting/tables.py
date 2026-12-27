@@ -21,7 +21,7 @@ Selection wherever a fixed MRR@10 appears: plot_utils.matching() (raw MRR@10 wit
 fallback marked *). Never "MRR >= T".
 
 WAN everywhere (r['wan_on']) is online + Piano hint refreshes amortized per query when WAN_AMORTIZED is True
-(online alone otherwise). Tiptoe's single-use per-query token is counted either way; Coeus has no offline phase.
+(online alone otherwise).
 """
 
 import argparse
@@ -49,7 +49,6 @@ EMBED_DIM = 192       # the PCA'd e5 embeddings every method and exact dense use
 MIN_MRR = 0.01        # grid-search leftovers below this are ignored (as every fixed-MRR script)
 WAN_AMORTIZED = True  # r['wan_on'] (every pick, table and frontier) = online + hint refreshes per query, as the main text
 WAN_WORD = 'amortized WAN' if WAN_AMORTIZED else 'online WAN'
-TIPTOE_TOKEN = True   # Tiptoe's WAN includes its single-use per-query token (fetched per query, can't be amortized)
 PICK_TIE = 'wan_on'   # ties on the pick key go to the lower WAN (WAN_WORD)
 
 # protocol rows: (key, LaTeX label, method, fixed run fields)
@@ -58,8 +57,6 @@ VARIANTS = [
     ('bin2', 'PILLAR-Bin (2-round)', 'bins', {'vec': 0}),
     ('tree', 'PILLAR-Tree', 'tree', {}),
     ('pacmann', 'PACMANN', 'pacmann', {}),
-    ('tiptoe', 'Tiptoe', 'tiptoe', {}),
-    ('coeus', 'Coeus', 'coeus', {}),
 ]
 PILLAR = {'bin1', 'bin2', 'tree', 'bins'}
 DATASET_LABELS = {'msmarco': 'MS MARCO 8.8M', 'msmarco-v2-25m': 'MS MARCO v2 25M', 'msmarco-v2-50m': 'MS MARCO v2 50M',
@@ -99,8 +96,8 @@ N_PICKS = 5             # C1..C5
 
 # ---- Table 5
 T5_DATASETS = ['msmarco', 'fever']
-T5_METHODS = ['bins', 'tree', 'pacmann', 'tiptoe', 'coeus']
-T5_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN', 'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
+T5_METHODS = ['bins', 'tree', 'pacmann']
+T5_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN'}
 BUDGET = 50
 RESAMPLES = 1000
 
@@ -154,11 +151,8 @@ def embed_gb(d, bytes_per_dim):
 
 
 def wan_online(r):
-    """the online phase alone; Tiptoe's single-use per-query token counted (TIPTOE_TOKEN)"""
-    w = r.get('wan_time_online', r.get('wan_time'))
-    if r['method'] == 'tiptoe' and TIPTOE_TOKEN and num(r.get('offline_wan_time')):
-        w += r['offline_wan_time']
-    return w
+    """the online phase alone"""
+    return r.get('wan_time_online', r.get('wan_time'))
 
 
 def wan_amortized(r):
@@ -169,7 +163,6 @@ def wan_amortized(r):
 
 def load():
     nd = load_results.load_results(filter_client=False)
-    pu.add_baselines(nd)
     for by_d in nd.values():
         for rs in by_d.values():
             for r in rs:
@@ -183,7 +176,7 @@ def load():
 
 def passes_filter(r):
     """the paper's client-storage filter (load_results.filter_client_storage), applied per table"""
-    d, cs = r['dataset'], r.get('client_storage_mb')   # Tiptoe / Coeus: NaN, never filtered
+    d, cs = r['dataset'], r.get('client_storage_mb')
     if d in g.CLIENT_FILTER_EXEMPT or (r['method'], d) in g.CLIENT_FILTER_EXEMPT_PAIRS or not num(cs):
         return True
     cap = g.EMBED_DB_MB.get(d)
@@ -427,13 +420,9 @@ def t1_row(label, r, flag, runs):
     ms, prep = real_timing(r)
     dagger = '$^\\dagger$'
     qp = queries_per_preproc(r)
-    if r['method'] == 'tiptoe':   # centroids up front, a single-use token per query
-        off_gb, amort_mb, qcell = r['client_mb'] * 2 ** 20 / GB, r.get('token_kb', math.nan) / 1024, '1 (token)'
-    elif r['method'] == 'coeus':
-        off_gb, amort_mb, qcell = r['client_mb'] * 2 ** 20 / GB, 0.0, '$\\infty$'
-    else:   # Piano: each full preprocessing streams the whole server DB
-        off_gb, amort_mb = r['db_size_mb'] * 2 ** 20 / GB, r.get('preproc_kb', math.nan) / 1024
-        qcell = '--' if qp is None else (f"$>${r['num_queries']:,}" if qp >= r['num_queries'] else f'{qp:,.0f}')
+    # Piano: each full preprocessing streams the whole server DB
+    off_gb, amort_mb = r['db_size_mb'] * 2 ** 20 / GB, r.get('preproc_kb', math.nan) / 1024
+    qcell = '--' if qp is None else (f"$>${r['num_queries']:,}" if qp >= r['num_queries'] else f'{qp:,.0f}')
     online_kb = r.get('comm_kb_online', r.get('comm_kb'))
     vals = {'off': off_gb, 'client': r['client_mb'] * 2 ** 20 / GB, 'ram': r['db_size_mb'] * 2 ** 20 / GB,
             'amort': amort_mb, 'online': online_kb, 'rounds': r.get('pir_rounds'), 'wan': r['wan_on'], 'ms': ms}
@@ -508,8 +497,7 @@ def table1(nd):
                            'TotalAnswerTime / queries: the whole computation of answering (client + server, hint '
                            'refreshes included), no network time; preproc. time = the first preprocessing',
                            'server storage = the PIR databases the server holds; for the download rows, the embedding file',
-                           'double dagger = float32 exact dense (int8: run python3 dense_precision.py)',
-                           'Tiptoe: offline = its centroids; offline MB/query = its single-use per-query token']))
+                           'double dagger = float32 exact dense (int8: run python3 dense_precision.py)']))
         print('\n'.join(lines))
 
 
@@ -629,8 +617,6 @@ def table1c(nd):
         for t in targets:
             body.append(('group', f'MRR@10 = {t:.2f}'))
             for key, label, m, _ in VARIANTS:
-                if m in ('tiptoe', 'coeus'):
-                    continue
                 runs = variant_runs(nd, key, d, filt=T1_STORAGE_FILTER)
                 if not runs:
                     continue
@@ -676,7 +662,7 @@ def table2(nd):
     section(f'TABLE 2 (item 2): matched-quality latency on {DATASET_LABELS.get(d, d)}')
     wk, wname = 'wan_on', WAN_WORD
     print(f'pick: lowest {wname} at T (plot_utils.matching); client-storage filter '
-          f'{"on" if T2_STORAGE_FILTER else "off"}; Tiptoe token {"in" if TIPTOE_TOKEN else "not in"} its WAN')
+          f'{"on" if T2_STORAGE_FILTER else "off"}')
     header = ['& ' + ' & '.join(f'\\multicolumn{{2}}{{c}}{{MRR@10 = {t:.2f}}}' for t in T2_TARGETS),
               ' '.join(f'\\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}' for i in range(len(T2_TARGETS))),
               'Protocol & ' + ' & '.join('WAN s (rounds) & MRR@10 [95\\% CI]' for _ in T2_TARGETS)]
@@ -706,7 +692,7 @@ def table2(nd):
         for i in best_idx(wans[t]):
             rows[i][1 + 2 * j] = bold(rows[i][1 + 2 * j], True)
     cap = ("WAN latency with every protocol's offline phase amortized per query (PILLAR / PACMANN hint refreshes, "
-           "Tiptoe's per-query token; Coeus has none)" if WAN_AMORTIZED else 'Online WAN latency')
+           'Online + hint refreshes amortized per query' if WAN_AMORTIZED else 'Online WAN latency')
     print(latex(f'{cap} at matched MRR@10 on {DATASET_LABELS.get(d, d)} (all '
                 f'{max(r["num_queries"] for r in nd["bins"][d]):,} dev queries), the fastest config of each protocol '
                 'whose MRR@10 is within $\\pm$0.005 of the target. The interval is a 95\\% bootstrap CI of the achieved '
@@ -749,7 +735,7 @@ def scan(nd):
         top = max((r['mrr'] for k in VAR for r in variant_runs(nd, k, dd, False)), default=0)
         while t <= top + 0.005:
             cells = []
-            for k in [v[0] for v in VARIANTS if v[0] not in ('tiptoe', 'coeus')]:
+            for k in [v[0] for v in VARIANTS]:
                 runs = variant_runs(nd, k, dd, False)
                 r, fl = pick(runs, t, 'client_mb') if runs else (None, '')
                 cells.append(f"{k}:{r['client_mb'] / 1024:.1f}{fl}" if r else f'{k}:--')
