@@ -8,8 +8,7 @@ column per dataset (PILLAR-Bin vs PACMANN on MS MARCO and MS MARCO v2 25M / 50M)
 
 At each S every config of a method whose client storage is within S +/- TOL_FRAC x S (or TOL_GB) is a candidate (MODE =
 'budget': storage <= S instead), and the one with the lowest WAN is the method's point at S -- WAN rounded
-down to 2 dp, so configs at the same WAN go to the highest MRR@10 (then Recall@10), as fixed_storage.py /
-rebuttal_final.fixed_storage. One point per method per S, joined by a line per method; in each panel the
+down to 2 dp, so configs at the same WAN go to the highest MRR@10 (then Recall@10). One point per method per S, joined by a line per method; in each panel the
 better method at each S (lower WAN / higher MRR@10; a tie goes to the lower WAN) is bigger, outlined and on top.
 PICK_BY_ROW = True: the MRR@10 row picks the best-MRR@10 config in the window instead, the WAN row still the fastest. The terminal gets the numbers as tables, then every pick's folder.
 
@@ -20,10 +19,10 @@ or from main.py:
     plot_fixed_storage.make_plots(nested_data)
 """
 
-import frozen_values as fv
 import globals as g
 import load_results
 import fixed_sweep
+import plot_utils as pu
 
 # ======================================================================
 # CONFIG: WHAT IS PLOTTED
@@ -68,7 +67,7 @@ TOL_GB_DEFAULT = 0.1 # (TOL_GB a dict) a dataset not listed
 # (rounded down to 2 dp; ties to the lower WAN), the WAN row the lowest WAN as below. False: one pick per method
 # and target (lowest WAN) for every row, so the two rows show the same config.
 PICK_BY_ROW = False
-MB_PER_GB = 1024     # ClientStorageMB is MiB, so GB = GiB (as fixed_storage.py / rebuttal_final.py)
+MB_PER_GB = 1024     # ClientStorageMB is MiB, so GB = GiB
 
 # ======================================================================
 # CONFIG: THE AXES
@@ -97,8 +96,8 @@ AXES = {
     'comm_kb':                         dict(label='Data Sent', fmt='bytes', base='KB', log=True),
     'mrr':                             dict(fmt='plain'),
     ('msmarco', 'mrr'):                dict(lim=(0, 0.105), ticks=[0, 0.02, 0.04, 0.06, 0.08, 0.10]),
-    ('msmarco-v2-25m', 'mrr'):         dict(lim=(0, 0.04),  ticks=[0, 0.01, 0.02, 0.03, 0.04]),
-    ('msmarco-v2-50m', 'mrr'):         dict(lim=(0, 0.06),  ticks=[0, 0.02, 0.04, 0.06]),
+    ('msmarco-v2-25m', 'mrr'):         dict(lim=(0, 0.055),  ticks=[0, 0.01, 0.02, 0.03, 0.04, 0.05]),
+    ('msmarco-v2-50m', 'mrr'):         dict(lim=(0, 0.055),  ticks=[0, 0.01, 0.02, 0.03, 0.04, 0.05]),
     'recall':                          dict(fmt='plain'),
 }
 Y_TICKS = 4          # y gridlines per panel: the bottom one on the lowest point, the top one on the highest, evenly
@@ -220,8 +219,8 @@ def candidates(runs, s, dataset=None):
 
 def pick(cands, y_key=None):
     if PICK_BY_ROW and y_key in ('mrr', 'recall'):   # best quality in the window, ties to the lower WAN
-        return min(cands, key=lambda r: (-fv.rkey(r[y_key]), r['wan_time'], -r['mrr'], -r['recall']))
-    return min(cands, key=lambda r: (fv.rkey(r['wan_time']), -r['mrr'], -r['recall'], r['wan_time']))
+        return min(cands, key=lambda r: (-pu.rkey(r[y_key]), r['wan_time'], -r['mrr'], -r['recall']))
+    return min(cands, key=lambda r: (pu.rkey(r['wan_time']), -r['mrr'], -r['recall'], r['wan_time']))
 
 
 def run_x(r):

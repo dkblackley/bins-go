@@ -4,7 +4,7 @@ at all, so the paper can show how close the private methods come.
 
     python baselines.py                                   # msmarco + scifact, k=10
     python baselines.py --datasets scifact --k 10 100
-    python baselines.py --dataset-root /scratch/dblackle/datasets --out baselines
+    python baselines.py --dataset-root ../datasets --out baselines_out
 
 For every dataset and k it writes <out>/<dataset>_k<k>.json holding MRR@k and
 Recall@k for:
@@ -31,7 +31,7 @@ Metrics match main.go: averaged over every query in the query file that has
 at least one relevant doc in qrels; a query with no results scores 0.
 
 --dump-ranks also writes, per dataset, the per-query inputs of the lexical-overlap
-table (plotting/reviewer_tables.py, Table 6):
+table (plotting/tables.py, Table 6):
 
     <out>/<dataset>_bm25_gold_rank.tsv   qid, BM25 rank of the first relevant doc
                                          (0 = not in the BM25 top --depth), depth, and exact
@@ -68,13 +68,6 @@ DATASETS = {
         qrels='{root}/scifact/qrels/test.tsv',
         corpus_vec='{root}/scifact/scifact_corpus_embed_f32.npy',
         query_vec='{root}/scifact/scifact_query_embed_f32.npy'),
-    'trec-covid': dict(
-        index='{root}/tree/trec-covid-all/indexes/trec-covid',   # Lucene, not the Bluge index_trec_covid
-        corpus='{root}/trec-covid/corpus.jsonl',
-        queries='{root}/trec-covid/queries.jsonl',
-        qrels='{root}/trec-covid/qrels/test.tsv',
-        corpus_vec='{root}/trec-covid/trec_corpus_embed_f32.npy',
-        query_vec='{root}/trec-covid/trec_query_embed_f32.npy'),
 }
 
 ALPHAS = [round(a * 0.1, 1) for a in range(11)]
@@ -86,9 +79,16 @@ RRF_K = 60
 # ==========================================
 
 def dataset_paths(root, name):
-    if name not in DATASETS:
-        raise SystemExit(f"unknown dataset {name!r}, add it to DATASETS (known: {', '.join(DATASETS)})")
-    return {key: path.format(root=root) for key, path in DATASETS[name].items()}
+    if name in DATASETS:
+        return {key: path.format(root=root) for key, path in DATASETS[name].items()}
+    return dict(
+        index=f'data/{name}_tree/index_{name}',
+        corpus=f'{root}/{name}/corpus.jsonl',
+        queries=f'{root}/{name}/queries.jsonl',
+        qrels=f'{root}/{name}/qrels/test.tsv',
+        corpus_vec=f'{root}/{name}/{name}_corpus_embed_f32.npy',
+        query_vec=f'{root}/{name}/{name}_query_embed_f32.npy',
+    )
 
 
 def load_queries(path):
@@ -442,7 +442,7 @@ def main():
     ap.add_argument('--max-queries', type=int, help='only the first N queries of the file')
     ap.add_argument('--out', default='baselines', help='output folder for the JSONs')
     ap.add_argument('--dump-ranks', action='store_true',
-                    help="also write <dataset>_bm25_gold_rank.tsv (reviewer_tables.py, Table 6)")
+                    help="also write <dataset>_bm25_gold_rank.tsv (tables.py, Table 6)")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s %(levelname)s %(message)s')

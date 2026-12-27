@@ -63,24 +63,15 @@ embeddings), so the up/down sizes depend on L and M only. Client storage counts
 the centroids at the reduced width (+ a 4 B scale per centroid for fp8/4/2/1).
 Output folders get a _<precision> suffix: tiptoe_..._k10_fp4.
 
-SERVER TIME (only with --bench-bin): Tiptoe's online answers are exactly
-SimplePIR's Server.Answer = MulVecPacked(squished DB, query), so
-cmd/simplepir_bench times that at the real (L, M) for both services. The
-result is divided by --parallelism (Tiptoe shards across servers). The token's
-server-side work (RLWE inner products) is NOT included, which again favours
-Tiptoe. Without --bench-bin, TotalAnswerTime is left out rather than guessed.
-
 Usage:
   python baselines/tiptoe/simulate_tiptoe.py --dataset ../datasets --name scifact \
-      --tiptoe-dir ../datasets/tiptoe/scifact_dpc500 --k 10 --results-root ../results \
-      --bench-bin ./simplepir_bench --parallelism 16
+      --tiptoe-dir ../datasets/tiptoe/scifact_c10 --k 10 --results-root ../results
 """
 
 import argparse
 import json
 import math
 import os
-import subprocess
 import sys
 import zlib
 
@@ -197,37 +188,6 @@ def ceil_to(x, m):
     return x + (-x) % m
 
 
-def bench(binary, rows, cols, logq, p, max_gb, cache=""):
-    """Seconds per SimplePIR answer at (rows, cols). Cached by shape in `cache` (JSON): many configs share a shape
-    (k, precision, bundle size), and each uncached run fills up to max_gb of random DB on one thread."""
-    key = f"{rows}x{cols}_q{logq}_p{p}"
-    data = {}
-    if cache and os.path.exists(cache):
-        try:
-            data = json.load(open(cache))
-        except ValueError:
-            data = {}
-    if key in data:
-        return data[key]
-    out = subprocess.run([binary, "-rows", str(rows), "-cols", str(cols), "-logq", str(logq), "-p", str(p),
-                          "-max-gb", str(max_gb)], capture_output=True, text=True, check=True).stdout
-    t = json.loads(out.strip().splitlines()[-1])["seconds"]
-    if cache:
-        import fcntl
-        with open(cache + ".lock", "w") as lk:      # concurrent array tasks: merge, don't clobber
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            try:
-                data = json.load(open(cache)) if os.path.exists(cache) else {}
-            except ValueError:
-                data = {}
-            data[key] = t
-            tmp = f"{cache}.tmp{os.getpid()}"
-            with open(tmp, "w") as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp, cache)
-    return t
-
-
 # Set by main() before the worker pool forks; read by _sim_cluster in the workers.
 _G = {}
 
@@ -284,11 +244,6 @@ def main():
     ap.add_argument("--emb-hint-mb", type=int, default=500, help="Tiptoe DEFAULT_EMBEDDINGS_HINT_SZ (text)")
     ap.add_argument("--url-hint-mb", type=int, default=100, help="Tiptoe DEFAULT_URL_HINT_SZ")
     ap.add_argument("--results-root", default="", help="write <root>/tiptoe_<name>_c<C>_m<MA>_b<B>_h<H>_k<K>/metadata.json")
-    ap.add_argument("--bench-bin", default="", help="cmd/simplepir_bench binary, to measure online server time")
-    ap.add_argument("--bench-max-gb", type=float, default=8)
-    ap.add_argument("--parallelism", type=int, default=1, help="divide server time by this (Tiptoe shards freely)")
-    ap.add_argument("--bench-cache", default="",
-                    help="JSON cache of simplepir_bench results by (L, M); default simplepir_bench_cache.json next to the binary")
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1),
                     help="processes for the query loop (one cluster per task); 1 = serial")
     ap.add_argument("--precision", choices=list(PRECISION_BITS), default="fp32",
@@ -422,16 +377,6 @@ def main():
         "TiptoePrecision": prec,
         "TiptoeCostNote": "lower bounds: payload only, no serialisation headers; token server time not included",
     }
-    if args.bench_bin:
-        bcache = args.bench_cache or os.path.join(os.path.dirname(os.path.abspath(args.bench_bin)),
-                                                  "simplepir_bench_cache.json")
-        t_emb = bench(args.bench_bin, L_emb, M_emb, 64, 1 << 17, args.bench_max_gb, bcache)
-        t_url = bench(args.bench_bin, L_url, M_url, 32, 256, args.bench_max_gb, bcache)
-        t = (t_emb + t_url) / args.parallelism
-        out.update({"TotalAnswerTime": f"{t * nq:.6f}", "TiptoeRound1Time": f"{t_emb / args.parallelism * nq:.6f}",
-                    "TiptoeRound2Time": f"{t_url / args.parallelism * nq:.6f}", "TiptoeParallelism": args.parallelism,
-                    "TiptoeTokenServerTimeIncluded": "false"})
-
     print(json.dumps(out, indent=2))
     if args.results_root:
         tag = f"c{C}_m{meta.get('multi_assign', 2)}_b{meta.get('bundle_size', 160)}_h{args.emb_hint_mb}"

@@ -25,7 +25,7 @@ from matplotlib.lines import Line2D
 import globals as g
 import load_results
 import plot_bins_ablation_grid as abl
-import plot_pareto_grid as pg
+import plot_utils as pg
 import plot_utils as pu
 
 # the same runs as plot_bins_ablation_grid.py, so the two figures agree

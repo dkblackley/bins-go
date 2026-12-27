@@ -24,7 +24,6 @@ import matplotlib.ticker as ticker
 from matplotlib.lines import Line2D
 from matplotlib.transforms import ScaledTranslation
 
-import frozen_values as fv
 import globals as g
 import plot_dataset_costs as pdc
 import plot_utils as pu
@@ -41,7 +40,7 @@ def usable_runs(nested_data, cfg, dataset, rows):
     for m in cfg.METHODS or g.METHOD_ORDER:
         runs = pu.get_runs(nested_data, m, dataset, k=cfg.K, **(cfg.BINS_FILTER if m == 'bins' else {}))
         runs = [r for r in runs if all(pu.is_number(r.get(x)) for x in need)
-                and (not cfg.MIN_MRR or fv.rkey(r['mrr']) >= fv.rkey(cfg.MIN_MRR))]
+                and (not cfg.MIN_MRR or pu.rkey(r['mrr']) >= pu.rkey(cfg.MIN_MRR))]
         if runs:
             out[m] = runs
     return out
@@ -112,21 +111,22 @@ def style(cfg, method, won):
 
 def winners(cfg, sw, y_key):
     """{target: {the one winning method}}: best y rounded down to WIN_DP decimals; a tie there goes to the better
-    WIN_TIE_BREAK (lower WAN by default), then to the better raw y. Targets where fewer than two methods have a
-    pick get no winner."""
+    WIN_TIE_BREAK (lower WAN by default), then to the better raw y. Targets where only one method has a
+    pick get no winner, unless cfg.WIN_ALONE (optional, default False)."""
     sign, tb = pdc.better_sign(y_key), cfg.WIN_TIE_BREAK
     tb_sign = pdc.better_sign(tb) if tb else 1
 
     def rank(p):
         tie = tb_sign * p[tb] if tb and pu.is_number(p.get(tb)) else -math.inf
-        return sign * fv.rkey(p[y_key], cfg.WIN_DP), tie, sign * p[y_key]
+        return sign * pu.rkey(p[y_key], cfg.WIN_DP), tie, sign * p[y_key]
 
+    need = 1 if getattr(cfg, 'WIN_ALONE', False) else 2   # methods with a pick needed to name a winner
     out = {}
     targets = [row[0] for row in next(iter(sw.values()))]   # every method's rows share the same targets
     for i, t in enumerate(targets):
         picks = {m: rows[i][2] for m, rows in sw.items()
                  if rows[i][2] is not None and not rows[i][2].get('_hidden')}   # hidden picks can't win
-        out[t] = {max(picks, key=lambda m: rank(picks[m]))} if len(picks) > 1 else set()
+        out[t] = {max(picks, key=lambda m: rank(picks[m]))} if len(picks) >= need else set()
     return out
 
 
@@ -417,7 +417,7 @@ def fmt_value(key, v):
     if key.startswith('comm'):
         return f'{v:,.1f} KB'
     if key in ('mrr', 'recall', 'mrr_pre_rerank', 'recall_pre_rerank') or key.endswith('_time'):
-        return fv.r2(v)   # rounded down to 2 dp, like frozen_values.py
+        return pu.r2(v)   # rounded down to 2 dp
     return f'{v:.4g}'
 
 

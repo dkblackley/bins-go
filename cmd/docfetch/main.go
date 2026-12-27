@@ -40,7 +40,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dkblackley/bins-go/pianopir"
+	"pillar/pianopir"
 	"github.com/sirupsen/logrus"
 )
 
@@ -56,7 +56,7 @@ func paths(root, name string) (corpus, queries string) {
 	switch name {
 	case "msmarco":
 		return root + "/msmarco/corpus.jsonl", root + "/msmarco/queries.dev.small.jsonl"
-	default: // scifact, trec-covid and the generic layout of datasets/prepare_dataset.py
+	default: // scifact and generic dataset layout
 		return root + "/" + name + "/corpus.jsonl", root + "/" + name + "/queries.jsonl"
 	}
 }

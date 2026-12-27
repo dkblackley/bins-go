@@ -9,11 +9,11 @@ For each precision the corpus embeddings are quantised and de-quantised, then se
 chunked search as baselines.py) with float32 queries: asymmetric search, what a client holding quantised embeddings
 would run. int8 = symmetric per-dimension scalar quantisation, scale_d = max |x_d| / 127, stored as int8 (+ 192
 float32 scales, negligible). float16 = a plain cast. Metrics match baselines.py / main.go (MRR@k, Recall@k over the
-queries with qrels). Writes <out>/<dataset>_dense_precision.json, read by plotting/reviewer_tables.py (Table 1).
+queries with qrels). Writes <out>/<dataset>_dense_precision.json, read by plotting/tables.py (Table 1).
 
 Paths and helpers come from baselines.py (its DATASETS, else cmd/plain_baselines' generic layout). BM25 is not run,
-so pyserini isn't needed. MS MARCO and bigger: run it on hopper (run_dense_precision.slurm), not on a desktop; it
-memory-maps the whole embedding file (11 GB resident on MS MARCO 8.8M).
+so pyserini isn't needed. For MS MARCO and larger corpora, run on a machine with sufficient RAM; it memory-maps the
+whole embedding file (~11 GB resident on MS MARCO 8.8M).
 """
 
 import argparse

@@ -2,42 +2,27 @@ package bins
 
 import (
 	"math"
-	"math/rand"
 	"sort"
 	"strconv"
 	"sync/atomic"
 	"time"
 
-	"github.com/blugelabs/bluge/analysis"
-	"github.com/dkblackley/bins-go/globals"
-	"github.com/dkblackley/bins-go/pianopir"
 	"github.com/sirupsen/logrus"
+	"pillar/globals"
+	"pillar/pianopir"
 )
 
 type VecBins struct {
-	N                    int                      // Number of Bins
-	Dimensions           int                      // Dimension of vectors
-	EntrySize            int                      // number of vectors in a row (Size of one entry)
-	DBEntrySize          uint64                   // Number of bytes in an entry
-	DBTotalSize          uint64                   // in bytes
-	Queries              map[string]globals.Query // A mapping from QID to query
-	EnglishTokenAnalyzer *analysis.Analyzer
-	// PIR                  *pianopir.SimpleBatchPianoPIR
-	MaxRowSize    uint
+	N             int
+	Queries       map[string]globals.Query
 	T             int
 	idPIR         *pianopir.SimpleBatchPianoPIR
 	vecPIR        *pianopir.SimpleBatchPianoPIR
-	docMap        map[int]string
 	maxQueryTerms int
-	// vecDocs maps an embedding-DB row to its corpus index when docs that are in
-	// no bin were left out (-vecPrune); nil means row i is corpus doc i.
-	vecDocs []uint32
-	// roundRobin: candidates go to the embedding DB rank by rank across the query's bins (-vecOrder rr)
-	roundRobin bool
-	stats      *vecStats
-
-	rawDB  [][]uint64
-	config *globals.Args
+	vecDocs       []uint32
+	roundRobin    bool
+	stats         *vecStats
+	config        *globals.Args
 }
 
 // vecStats counts, over every query, the stage-1 candidates and how many of them the embedding-DB rounds
@@ -79,7 +64,7 @@ func (v VecBins) GetMetaData() map[string]string {
 	meta["VecBatchSize"] = strconv.FormatUint(v.vecPIR.Config().BatchSize, 10)
 	meta["VecRounds"] = strconv.Itoa(v.maxQueryTerms)
 	meta["VecOrder"] = map[bool]string{true: "rr", false: "bin"}[v.roundRobin]
-	addQueryTermMeta(meta, v.config.MaxTerms)
+	addQueryTermMeta(meta, v.config.Bins.MaxTerms)
 	if q := v.stats.queries.Load(); q > 0 {
 		c, d := v.stats.candidates.Load(), v.stats.dropped.Load()
 		meta["VecCandidatesPerQuery"] = strconv.FormatFloat(float64(c)/float64(q), 'f', 2, 64)
@@ -97,7 +82,7 @@ type DBentry struct {
 func (d DBentry) Decode(config *globals.Args) []string {
 	docIDs := make([]string, 0, len(d.entry))
 	for _, idx := range d.entry {
-		docID, ok := config.DocIDMapPacmann[int(idx)]
+		docID, ok := config.DocIDMap[int(idx)]
 		if !ok {
 			logrus.Warnf("Doc index not in corpus map: %d", idx)
 			continue
@@ -124,16 +109,8 @@ func (v VecBins) searchBins(QID string, indices []uint64) (globals.Decodable, er
 	}
 
 	docIdx := v.collectDocIdx(idResults)
-	if len(docIdx) == 0 && !pianopir.ConstantWork() {
-		logrus.Errorf("Empty response ")
-		// os.Exit(1)
-		// return DBentry{nil}, nil
-		// Add a random doc ID for security (so server doesn't realise we got nothing)
-		docIdx = append(docIdx, v.rowOfCorpus(10))
-	}
 
 	batch := int(v.vecPIR.Config().BatchSize)
-	dbSize := int(v.vecPIR.Config().DBSize)
 	if drop := len(docIdx) - batch*v.maxQueryTerms; drop > 0 {
 		v.stats.dropped.Add(int64(drop))
 		v.stats.truncated.Add(1)
@@ -141,54 +118,29 @@ func (v VecBins) searchBins(QID string, indices []uint64) (globals.Decodable, er
 	v.stats.candidates.Add(int64(len(docIdx)))
 	v.stats.queries.Add(1)
 	retrieved := make([]uint64, 0, len(docIdx))
-	if pianopir.ConstantWork() {
-		// Partition-aware greedy packing across the fixed public rounds: the client already has the full
-		// priority-ordered candidate list (docIdx) and knows each row's public partition (PartitionOf).
-		// Packing up to PartitionCap(batch) real docs per partition per round and deferring overflows to the
-		// next round keeps the server's view identical (exact public batch per round, padded with DummyRow)
-		// while eliminating wasted empty slots and slashing top-ranked drops.
-		capPerPart := v.vecPIR.PartitionCap(batch)
-		remaining := docIdx
-		for it := 0; it < v.maxQueryTerms; it++ {
-			roundDocs, nextRem := packStage2Round(remaining, batch, capPerPart, v.vecPIR)
-			remaining = nextRem
-			realCount := len(roundDocs)
-			for len(roundDocs) < batch {
-				roundDocs = append(roundDocs, pianopir.DummyRow)
-			}
-			vecResults, err := v.vecPIR.Query(roundDocs)
-			if err != nil {
-				return DBentry{retrieved}, err
-			}
-			for k := 0; k < realCount; k++ {
-				if len(vecResults[k]) > 1 { // 1-word response means the lookup was dropped
-					retrieved = append(retrieved, v.corpusIdx(roundDocs[k]))
-				}
-			}
-		}
-		return DBentry{retrieved}, nil
-	}
-	// Always MaxQueryTerms batches of exactly T, whatever the real term count
+
+	// Partition-aware greedy packing across the fixed public rounds keeps the server's
+	// view identical (exact public batch per round, padded with DummyRow) while avoiding
+	// wasted slots and reducing top-ranked drops.
+	capPerPart := v.vecPIR.PartitionCap(batch)
+	remaining := docIdx
 	for it := 0; it < v.maxQueryTerms; it++ {
-		start := min(it*batch, len(docIdx))
-		end := min(start+batch, len(docIdx))
-
-		batchIdx := append(make([]uint64, 0, batch), docIdx[start:end]...)
-		for len(batchIdx) < batch {
-			batchIdx = append(batchIdx, uint64(rand.Intn(dbSize))) // dummy doc
+		roundDocs, nextRem := packStage2Round(remaining, batch, capPerPart, v.vecPIR)
+		remaining = nextRem
+		realCount := len(roundDocs)
+		for len(roundDocs) < batch {
+			roundDocs = append(roundDocs, pianopir.DummyRow)
 		}
-
-		vecResults, err := v.vecPIR.Query(batchIdx)
+		vecResults, err := v.vecPIR.Query(roundDocs)
 		if err != nil {
 			return DBentry{retrieved}, err
 		}
-		for k := 0; k < end-start; k++ {
-			if len(vecResults[k]) > 1 { // 1-word response means the lookup was dropped
-				retrieved = append(retrieved, v.corpusIdx(docIdx[start+k]))
+		for k := 0; k < realCount; k++ {
+			if len(vecResults[k]) > 1 { // 1-word zero response means the lookup was dropped
+				retrieved = append(retrieved, v.corpusIdx(roundDocs[k]))
 			}
 		}
 	}
-
 	return DBentry{retrieved}, nil
 }
 
@@ -295,7 +247,7 @@ func collectDocIdx(results [][]uint64, T int, roundRobin bool) []uint64 {
 }
 
 func (v VecBins) MakeIndices(QID string) []uint64 {
-	return queryBinIndicesBalanced(v.Queries[QID].Text, v.config.DChoice, v.N, v.config.MaxTerms, v.idPIR)
+	return queryBinIndicesBalanced(v.Queries[QID].Text, v.config.Bins.DChoice, v.N, v.config.Bins.MaxTerms, v.idPIR)
 }
 
 // MakeVecDb Takes in args from command line and then outputs a 'VecBins' object that implements the functions required for
@@ -315,25 +267,21 @@ func MakeVecDb(config *globals.Args) VecBins {
 	}
 	Must(err)
 	var DB [][]string
-	if config.Load {
-		// TODO: make this dynamic
+	if config.Bins.Load {
 		DB, err = ReadCSV(config.DataName + "_unigram_DB.csv")
 		Must(err)
 		logrus.Debugf("Loaded DB with %d items from %s", len(DB), config.DataName+"_unigram_DB.csv")
-
 	} else {
-		logrus.Debugf("About to laod data from %s", metaData.IndexDir)
+		logrus.Debugf("About to load data from %s", metaData.IndexDir)
 		reader := OpenBinsIndex(metaData)
 		defer reader.Close()
 		DB = MakeUnigramDB(reader, metaData, config)
-		Must(err)
 
-		if config.Save {
+		if config.Bins.Save {
 			err = WriteCSV(config.DataName+"_unigram_DB.csv", DB)
 			Must(err)
 			logrus.Debugf("Saved DB to %s", config.DataName+"_unigram_DB.csv")
 		}
-
 	}
 
 	if config.DebugLevel >= 1 {
@@ -351,13 +299,11 @@ func MakeVecDb(config *globals.Args) VecBins {
 	}
 
 	docMap, _ := MakeDocIDAndQueryIDMap(config.DatasetMeta)
-	meta := config.DatasetMeta
-	queires, err := LoadQueries(meta.Queries)
+	queries, err := LoadQueries(config.DatasetMeta.Queries)
 	Must(err)
-	queryMap := make(map[string]globals.Query)
-	for q := range len(queires) {
-		qid := queires[q].ID
-		queryMap[qid] = queires[q]
+	queryMap := make(map[string]globals.Query, len(queries))
+	for _, q := range queries {
+		queryMap[q.ID] = q
 	}
 
 	binPir := buildVecBins(config, DB, docMap, bm25Vectors)
@@ -499,11 +445,11 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 	// embedding DB keeps only the binned ones and the ID DB stores their new rows.
 	var vecDocs []uint32
 	var rowOf []int32
-	if config.VecPrune {
+	if config.Bins.VecPrune {
 		vecDocs, rowOf = binnedDocs(DB, flipped, len(bm25Vectors))
 		logrus.Infof("Embedding DB: %d of %d docs are in some bin, %d left out", len(vecDocs), len(bm25Vectors), len(bm25Vectors)-len(vecDocs))
 	}
-	config.Metadata["VecPrune"] = strconv.FormatBool(config.VecPrune)
+	config.Metadata["VecPrune"] = strconv.FormatBool(config.Bins.VecPrune)
 	config.Metadata["VecDocsStored"] = strconv.Itoa(len(bm25Vectors))
 	if vecDocs != nil {
 		config.Metadata["VecDocsStored"] = strconv.Itoa(len(vecDocs))
@@ -512,17 +458,17 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 
 	idRaw, idWords := BuildIndexDB(DB, flipped, rowOf, maxRowSize)
 	vecRaw, vecWords := BuildVectorDB(bm25Vectors, int(config.Dimensions), vecDocs)
-	bm25Vectors = nil // vecRaw owns the data now (the caller passes its last reference)
+	bm25Vectors = nil
 
 	T := maxRowSize
 	BatchSize := 24
-	if config.IDBatch > 0 {
-		BatchSize = int(config.IDBatch)
+	if config.Bins.IDBatch > 0 {
+		BatchSize = int(config.Bins.IDBatch)
 	}
 
 	PartitionNum := BatchSize / 2
 	PartitionSize := (len(idRaw) + PartitionNum - 1) / PartitionNum
-	PartitionNum = (len(idRaw) + PartitionSize - 1) / PartitionSize // drop partitions that would start past DBSize
+	PartitionNum = (len(idRaw) + PartitionSize - 1) / PartitionSize
 	if maxQ := uint64(math.Sqrt(float64(PartitionSize)) * math.Log(float64(PartitionSize))); maxQ < 4*2 {
 		logrus.Errorf("BatchSize %d too large for DBSize %d: %d-row partitions allow only %d lookups between preprocessings",
 			BatchSize, len(idRaw), PartitionSize, maxQ)
@@ -532,8 +478,6 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 	idPIR := pianopir.NewSimpleBatchPianoPIR(
 		uint64(len(idRaw)), idWords, idWords*8, uint64(BatchSize), idRaw, 20, 1)
 
-	//SCifact is such a small DB that if we make the batch size big enough, then PIR crashes (it cant
-	// make batches of a size big enough) so we have it do a fixed/globally known number of rounds.
 	stage2Batch := T * 3
 	maxQuery := 1
 	if stage2Batch > 3000 {
@@ -541,8 +485,6 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 		maxQuery = 2
 	}
 	if len(docMap) < 10000 {
-		// The second DB crashes because scifact is so small, as a result we reduce the 'maxquery' so there are less
-		// rounds of PIR for stage2.
 		maxQuery = 6
 		stage2Batch = T
 		if stage2Batch > 500 {
@@ -551,11 +493,8 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 		}
 	}
 
-	stage2Batch, maxQuery = vecBatchAndRounds(stage2Batch, maxQuery, int(config.VecBatch), int(config.VecRounds))
+	stage2Batch, maxQuery = vecBatchAndRounds(stage2Batch, maxQuery, int(config.Bins.VecBatch), int(config.Bins.VecRounds))
 
-	// A batch of B makes B/2 partitions, and a Piano partition needs enough rows for 8 lookups between
-	// preprocessings (sqrt(P) ln P >= 8, i.e. P >= 16 to be safe): a -vecBatch too big for this (pruned)
-	// embedding DB is cut to the largest that fits; metadata.json's VecBatchSize is what was used.
 	if maxBatch := 2 * max(len(vecRaw)/16, 1); stage2Batch > maxBatch {
 		logrus.Warnf("Stage2 batch %d too large for the %d-row embedding DB, using %d", stage2Batch, len(vecRaw), maxBatch)
 		stage2Batch = maxBatch
@@ -566,30 +505,21 @@ func buildVecBins(config *globals.Args, DB [][]string, docMap map[int]string, bm
 		uint64(len(vecRaw)), vecWords, vecWords*8, uint64(stage2Batch), vecRaw, 20, uint64(maxQuery))
 
 	binPir := VecBins{
-		N:                    len(idRaw),
-		Dimensions:           int(config.Dimensions),
-		EntrySize:            maxRowSize,
-		MaxRowSize:           uint(maxRowSize),
-		T:                    T,
-		idPIR:                idPIR,
-		vecPIR:               vecPIR,
-		docMap:               docMap,
-		rawDB:                idRaw,
-		DBEntrySize:          idWords * 8,
-		DBTotalSize:          uint64(len(idRaw)) * idWords * 8,
-		EnglishTokenAnalyzer: strictEnglishAnalyzer(),
-		config:               config,
-		maxQueryTerms:        maxQuery,
-		vecDocs:              vecDocs,
-		roundRobin:           config.VecOrder == "rr",
-		stats:                &vecStats{},
+		N:             len(idRaw),
+		T:             T,
+		idPIR:         idPIR,
+		vecPIR:        vecPIR,
+		config:        config,
+		maxQueryTerms: maxQuery,
+		vecDocs:       vecDocs,
+		roundRobin:    config.Bins.VecOrder == "rr",
+		stats:         &vecStats{},
 	}
-	if config.VecOrder != "" && config.VecOrder != "rr" && config.VecOrder != "bin" {
-		logrus.Fatalf("-vecOrder %q: use bin or rr", config.VecOrder)
+	if config.Bins.VecOrder != "" && config.Bins.VecOrder != "rr" && config.Bins.VecOrder != "bin" {
+		logrus.Fatalf("-vecOrder %q: use bin or rr", config.Bins.VecOrder)
 	}
 
 	if config.DebugLevel >= 1 {
-		logrus.Infof("%d, %d, %d, %d", binPir.N, binPir.DBTotalSize, binPir.DBEntrySize, binPir.EntrySize)
 		logrus.Debugf("Stage 1: %d bins, %d words/entry (%d B). Stage 2: %d vectors, %d words/entry (%d B). T=%d",
 			len(idRaw), idWords, idWords*8, len(vecRaw), vecWords, vecWords*8, T)
 	}

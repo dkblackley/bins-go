@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strconv"
 
-	pianopir "github.com/dkblackley/bins-go/pir-old"
+	"pillar/pianopir"
 )
 
 // verifyPackedPIR checks a small, evenly distributed sample after offline
@@ -35,7 +35,7 @@ func verifyPackedPIR(name string, pir *pianopir.SimpleBatchPianoPIR, data []uint
 	for i := uint64(0); i < sampleCount; i++ {
 		indices[i] = i * rowCount / sampleCount
 	}
-	pir.SetNoDrop(true) // every sampled row must come back, whatever -pir-batch-mode
+	pir.SetNoDrop(true) // every sampled row must come back
 	responses, err := pir.Query(indices)
 	pir.SetNoDrop(false)
 	if err != nil {
@@ -94,25 +94,7 @@ func convertUint64ToBytes(data []uint64) []byte {
 	return result
 }
 
-// allZeroResponseUint64 checks if a uint64 response is all zeros
-func allZeroResponseUint64(response []uint64) bool {
-	for _, v := range response {
-		if v != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// allZeroResponseByte checks if a byte response is all zeros
-func allZeroResponseByte(response []byte) bool {
-	for _, v := range response {
-		if v != 0 {
-			return false
-		}
-	}
-	return true
-}
+// allZeroResponse helpers removed (unused).
 
 // ParseNPYHeader parses a NumPy .npy file header and extracts shape and dtype information
 // Returns: (numDocs, embeddingDim, bytesPerElement, headerSize, error)

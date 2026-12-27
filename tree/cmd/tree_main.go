@@ -1,14 +1,9 @@
 package run_tree
 
-// Wrapper around the collaborator's updated tree method (bm25-tree main-updated).
-// It uses the vendored PIR in ../../pir-old (NOT the new pianopir package), and
-// plugs into main.go through the PIRImplement interface.
-//
-// The logic below is lifted from bm25-tree-main-updated/cmd/main.go with as few
-// changes as possible: the per-query body of processAnalyzedQueries became DoSearch.
+// PILLAR-Tree wrapper implementing the PIRImplement interface used by main.go.
+// Runs Stage 1/2 physical Cuckoo tables and Stage 3 dense embeddings on pillar/pianopir.
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,28 +12,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dkblackley/bins-go/bins"
-	"github.com/dkblackley/bins-go/globals"
-	pianopir "github.com/dkblackley/bins-go/pir-old"
-	"github.com/dkblackley/bins-go/tree/internal/bm25"
 	"github.com/sirupsen/logrus"
+	"pillar/bins"
+	"pillar/globals"
+	"pillar/pianopir"
+	"pillar/tree/internal/bm25"
 )
 
 type PIRTree struct {
 	config globals.Args
 
-	stage1DB   *bm25.Stage1PIRDB
-	stage2DB   *bm25.Stage2Precomputed
-	layout     *bm25.LayoutWithStats
-	luceneIdx  *bm25.LuceneIndex
-	stage3     *bm25.Stage3Reranker
-	qrelsMap   map[string]map[string]bool
-	loadedHits map[string][]bm25.HitSubBlock
-	savedHits  map[string][]bm25.HitSubBlock
+	stage1DB  *bm25.Stage1PIRDB
+	stage2DB  *bm25.Stage2Precomputed
+	layout    *bm25.LayoutWithStats
+	luceneIdx *bm25.LuceneIndex
+	stage3    *bm25.Stage3Reranker
 
 	analyzedQueries []AnalyzedQuery
 	queryMap        map[string]AnalyzedQuery
-	queryEmbIdx     map[string]int // qid -> row in the Stage3 query embedding file
+	queryEmbIdx     map[string]int
 
 	enablePIR bool
 	batchSize uint64
@@ -49,16 +41,16 @@ type PIRTree struct {
 	round3Total    time.Duration
 	retrievalTotal time.Duration
 
-	// tree ablation (-treeVariant, see treeMode)
+	// Tree ablation (-treeVariant)
 	variant       string
-	mode          string                    // modeTree, modeBM25Final or modeCentroid
-	centroids     *bm25.CentroidIndex       // modeCentroid
-	qtermBM25     *bm25.QTermBM25           // modeBM25Final
-	relevant      map[string]map[string]int // main.go's qrels (bins.LoadQrels), for the candidate-pool recall
-	pools         map[string][]string       // qid -> the relevant docs of its candidate pool
-	poolDocs      int64                     // candidate pool sizes, summed over queries
+	mode          string
+	centroids     *bm25.CentroidIndex
+	qtermBM25     *bm25.QTermBM25
+	relevant      map[string]map[string]int
+	pools         map[string][]string
+	poolDocs      int64
 	poolQueries   int
-	centroidTotal time.Duration // client-side centroid search (modeCentroid), not PIR
+	centroidTotal time.Duration
 }
 
 const (
@@ -67,8 +59,6 @@ const (
 	modeCentroid  = "centroid"
 )
 
-// treeMode splits a -treeVariant name into [order-][mode]: the order (clustered, random, kmeans) only says which
-// artifacts the slurm script passed in, the mode (bm25final, centroid; default the normal tree) what the search does.
 func treeMode(variant string) (string, error) {
 	if variant == "" {
 		return modeTree, nil
@@ -101,62 +91,70 @@ type AnalyzedQuery struct {
 	ID             string   `json:"id"`
 	Text           string   `json:"text"`
 	Terms          []string `json:"terms"`
-	OriginalLength int      // Number of real terms before padding
+	OriginalLength int
 }
 
-// The collaborator's PIR does its own re-preprocessing inside Query() (it is
-// counted in MaintainenceTime), so main.go never needs to trigger it.
+// pianopir refreshes itself inside Query() (recorded in MaintainenceTime).
 func (P *PIRTree) GetBatchNums() (uint64, uint64, uint64) { return 0, 0, 1 }
 
-// stage3BatchSize is -stage3-batch-size, or the original 32 when unset.
 func (P *PIRTree) stage3BatchSize() uint64 {
-	if P.config.BinsConf.Stage3BatchSize > 0 {
-		return uint64(P.config.BinsConf.Stage3BatchSize)
+	if P.config.Tree.Stage3BatchSize > 0 {
+		return uint64(P.config.Tree.Stage3BatchSize)
 	}
 	return 32
 }
+
 func (P *PIRTree) PIRPreprocess() time.Duration { return 0 }
 
-// Preprocess builds the Cuckoo tables and runs the PIR offline phase for all
-// three stages, so main.go's PreprocessingTime covers it.
+func (P *PIRTree) Close() {
+	if P.stage1DB != nil {
+		_ = P.stage1DB.Close()
+		P.stage1DB = nil
+	}
+	if P.stage2DB != nil {
+		_ = P.stage2DB.Close()
+		P.stage2DB = nil
+	}
+	if P.stage3 != nil {
+		_ = P.stage3.Close()
+		P.stage3 = nil
+	}
+}
+
 func (P *PIRTree) Preprocess() {
-	bc := P.config.BinsConf
+	tc := P.config.Tree
 	cuckooConfig := bm25.CuckooBuildConfig{
-		LoadFactor:    bc.CuckooLoadFactor,
-		Hashes:        bc.CuckooHashes,
-		KeyBytes:      bc.CuckooKeyBytes,
-		ValueBits:     bc.CuckooUBBits,
-		MaxKicks:      bc.CuckooMaxKicks,
-		BuildAttempts: bc.CuckooBuildAttempts,
-		CacheDir:      bc.CuckooCacheDir,
+		LoadFactor:    tc.CuckooLoadFactor,
+		Hashes:        tc.CuckooHashes,
+		KeyBytes:      tc.CuckooKeyBytes,
+		ValueBits:     tc.CuckooUBBits,
+		MaxKicks:      tc.CuckooMaxKicks,
+		BuildAttempts: tc.CuckooBuildAttempts,
+		CacheDir:      tc.CuckooCacheDir,
 	}
 
 	var err error
-	// the centroid ablation has no Round 1 / 2, so no Stage 1 / 2 tables (their bytes and rounds stay out of the totals)
 	if P.mode != modeCentroid {
-		P.stage1DB, err = bm25.NewStage1PIRDBWithCuckoo(bc.Stage1DataBin, bc.Stage1IdmapBin, bc.Vocab, bc.R, P.enablePIR, P.batchSize, cuckooConfig)
+		P.stage1DB, err = bm25.NewStage1PIRDBWithCuckoo(tc.Stage1DataBin, tc.Stage1IdmapBin, tc.Vocab, tc.R, P.enablePIR, P.batchSize, cuckooConfig)
 		if err != nil {
 			logrus.Fatalf("Error loading Stage1 database: %v", err)
 		}
-	}
-
-	if P.mode != modeCentroid && !bc.SkipStage2 && bc.LoadStage2Hits == "" {
-		P.stage2DB, err = bm25.NewStage2PrecomputedWithCuckoo(bc.Stage2DataBin, bc.Stage2IdmapBin, bc.Vocab, bc.B, bc.S, bc.Scale, P.enablePIR, P.batchSize, cuckooConfig)
+		P.stage2DB, err = bm25.NewStage2PrecomputedWithCuckoo(tc.Stage2DataBin, tc.Stage2IdmapBin, tc.Vocab, tc.B, tc.S, tc.Scale, P.enablePIR, P.batchSize, cuckooConfig)
 		if err != nil {
 			logrus.Fatalf("Error loading Stage2 database: %v", err)
 		}
 	}
 
-	if bc.DocEmbed != "" && bc.DocIDMap != "" && bc.QueryEmbed != "" {
-		sr, err := bm25.NewStage3Reranker(bc.DocEmbed, bc.DocIDMap, bc.QueryEmbed, bc.BlockPerm, bc.EmbedDim, P.enablePIR, P.stage3BatchSize())
+	if tc.DocEmbed != "" && tc.DocIDMap != "" && tc.QueryEmbed != "" {
+		sr, err := bm25.NewStage3Reranker(tc.DocEmbed, tc.DocIDMap, tc.QueryEmbed, tc.BlockPerm, int(P.config.Dimensions), P.enablePIR, P.stage3BatchSize())
 		if err != nil {
 			logrus.Warnf("failed to initialize Stage3 reranker: %v", err)
 		} else {
-			subDocs := bc.S
+			subDocs := tc.S
 			if P.mode == modeCentroid {
-				subDocs = bc.B
+				subDocs = tc.B
 			}
-			maxBlocks := max(bc.KCandidates, 1) * max((subDocs+7)/8, 1)
+			maxBlocks := max(tc.KCandidates, 1) * max((subDocs+7)/8, 1)
 			if totalBlocks := (len(sr.DocIDMap) + 7) / 8; totalBlocks > 0 && maxBlocks > totalBlocks {
 				maxBlocks = totalBlocks
 			}
@@ -177,18 +175,15 @@ func (P *PIRTree) Preprocess() {
 			n = P.luceneIdx.GetStats().NumDocs
 		}
 		start := time.Now()
-		P.centroids, err = bm25.BuildCentroids(P.stage3, P.luceneIdx, n, bc.B, bm25.PIRThreads)
+		P.centroids, err = bm25.BuildCentroids(P.stage3, P.luceneIdx, n, tc.B, bm25.PIRThreads)
 		if err != nil {
 			logrus.Fatalf("centroids: %v", err)
 		}
 		logrus.Infof("centroid ablation: %d centroids of %d consecutive docs (%d docs, %d without an embedding), %.1f MB on the client, built in %s",
-			P.centroids.Groups, bc.B, n, P.centroids.Missing, P.centroids.StorageMB(), time.Since(start))
+			P.centroids.Groups, tc.B, n, P.centroids.Missing, P.centroids.StorageMB(), time.Since(start))
 	}
 }
 
-// Stage3 indexes query embeddings by row. If the embedding file has one row per
-// analyzed query (the collaborator's stage3_*_query_embeddings.npy) use that
-// order, otherwise assume it is the dataset's query file order (e.g. scifact_query_embed_f32.npy).
 func (P *PIRTree) buildQueryEmbIdx() {
 	P.queryEmbIdx = make(map[string]int)
 	if len(P.stage3.QueryEmbeddings) == len(P.analyzedQueries) {
@@ -209,14 +204,12 @@ func (P *PIRTree) buildQueryEmbIdx() {
 	}
 }
 
-// FilterQIDs keeps only queries that exist in the analyzed queries file (in the
-// file's order) and caps them at -max-queries, like the original binary did.
 func (P *PIRTree) FilterQIDs(qids []string) []string {
 	want := make(map[string]bool, len(qids))
 	for _, q := range qids {
 		want[q] = true
 	}
-	maxQ := P.config.BinsConf.MaxQueries
+	maxQ := P.config.MaxQueries
 	out := make([]string, 0)
 	for _, q := range P.analyzedQueries {
 		if maxQ > 0 && len(out) >= maxQ {
@@ -239,27 +232,35 @@ func (P *PIRTree) GetMetaData() map[string]string {
 		name    string
 		metrics map[string]float64
 	}
+	var reqLookups, dropLookups uint64
 	if P.stage1DB != nil {
 		stages = append(stages, struct {
 			name    string
 			metrics map[string]float64
 		}{"Stage1", P.stage1DB.GetMetrics()})
+		r, d := P.stage1DB.LookupStats()
+		reqLookups += r
+		dropLookups += d
 	}
 	if P.stage2DB != nil {
 		stages = append(stages, struct {
 			name    string
 			metrics map[string]float64
 		}{"Stage2", P.stage2DB.GetMetrics()})
+		r, d := P.stage2DB.LookupStats()
+		reqLookups += r
+		dropLookups += d
 	}
 	if P.stage3 != nil {
 		stages = append(stages, struct {
 			name    string
 			metrics map[string]float64
 		}{"Stage3", P.stage3.GetMetrics()})
+		r, d := P.stage3.LookupStats()
+		reqLookups += r
+		dropLookups += d
 	}
 
-	// Per-stage values (same names the original binary wrote) plus totals
-	// under the bins/pacmann key names so the plotting scripts can read them.
 	totals := make(map[string]float64)
 	for _, st := range stages {
 		for k, v := range st.metrics {
@@ -274,34 +275,31 @@ func (P *PIRTree) GetMetaData() map[string]string {
 		}
 	}
 	meta["PIRPreprocessingTime"] = ff(totals["PreprocessingTime"])
-	meta["PreprocessingTime"] = ff(totals["PreprocessingTime"]) // main.go overwrites this with wall-clock after the search, the Pre copy keeps it
+	meta["PreprocessingTime"] = ff(totals["PreprocessingTime"])
 	meta["PIRMaintainenceTime"] = ff(totals["MaintainenceTime"])
-	// main.go's own MaintainenceTime is always 0 for tree (the PIR re-preprocesses inside Query), so report the PIR's
 	meta["MaintainenceTime"] = ff(totals["MaintainenceTime"])
 
-	bc := P.config.BinsConf
+	tc := P.config.Tree
 	meta["FailureProbLog2"] = "20"
-	meta["B"] = strconv.Itoa(bc.B)
-	meta["R"] = strconv.Itoa(bc.R)
-	meta["L"] = strconv.Itoa(bc.L)
-	meta["S"] = strconv.Itoa(bc.S)
+	meta["B"] = strconv.Itoa(tc.B)
+	meta["R"] = strconv.Itoa(tc.R)
+	meta["L"] = strconv.Itoa(tc.L)
+	meta["S"] = strconv.Itoa(tc.S)
 	meta["K"] = strconv.Itoa(int(P.config.K))
-	meta["KCandidates"] = strconv.Itoa(bc.KCandidates)
+	meta["KCandidates"] = strconv.Itoa(tc.KCandidates)
 	meta["PIRBatchSize"] = strconv.FormatUint(P.batchSize, 10)
 	meta["PIREnabled"] = strconv.FormatBool(P.enablePIR)
-	meta["query_words"] = strconv.Itoa(bc.QueryWords)
+	meta["query_words"] = strconv.Itoa(tc.QueryWords)
 	meta["strict_pir"] = strconv.FormatBool(bm25.StrictPIR)
-	meta["pir_constant_work"] = strconv.FormatBool(bm25.PIRConstantWork)
-	meta["pir_batch_drop"] = strconv.FormatBool(pianopir.BatchDrop)
-	meta["pir_requested_lookups"] = strconv.FormatUint(pianopir.RequestedLookups.Load(), 10)
-	meta["pir_dropped_lookups"] = strconv.FormatUint(pianopir.DroppedLookups.Load(), 10)
-	meta["pir_row_shuffle"] = strconv.FormatBool(pianopir.ShuffleRows) // rows in the partitions by a public permutation (since 2026-12-13)
+	meta["pir_requested_lookups"] = strconv.FormatUint(reqLookups, 10)
+	meta["pir_dropped_lookups"] = strconv.FormatUint(dropLookups, 10)
+	meta["pir_row_shuffle"] = strconv.FormatBool(pianopir.ShuffleRows)
 	meta["pir_threads"] = strconv.Itoa(bm25.PIRThreads)
 	meta["pir_download_small"] = strconv.FormatBool(pianopir.DownloadIfCheaper)
 	meta["pir_chunk_factor"] = ff(pianopir.ChunkSizeFactor)
 	meta["pir_query_budget"] = ff(pianopir.QueryBudgetScale)
 	meta["Stage3BatchSize"] = strconv.FormatUint(P.stage3BatchSize(), 10)
-	meta["Stage3SplitQueries"] = strconv.FormatInt(bm25.Stage3SplitQueries(), 10) // queries whose Stage3 request needed >1 sub-batch (small corpora)
+	meta["Stage3SplitQueries"] = strconv.FormatInt(bm25.Stage3SplitQueries(), 10)
 	if P.variant != "" {
 		meta["TreeVariant"] = P.variant
 		meta["TreeMode"] = P.mode
@@ -315,7 +313,6 @@ func (P *PIRTree) GetMetaData() map[string]string {
 		meta["CandidatePoolSize"] = ff(float64(P.poolDocs) / float64(P.poolQueries))
 	}
 	if P.centroids != nil {
-		// the client keeps the centroids: part of its storage, next to the Stage 3 PIR hints
 		meta["CentroidGroups"] = strconv.Itoa(P.centroids.Groups)
 		meta["CentroidGroupSize"] = strconv.Itoa(P.centroids.G)
 		meta["CentroidMissingDocs"] = strconv.Itoa(P.centroids.Missing)
@@ -353,20 +350,9 @@ func (P *PIRTree) GetMetaData() map[string]string {
 		meta["round3_avg_seconds"] = ff(P.round3Total.Seconds() / n)
 		meta["retrieval_avg_seconds"] = ff(P.retrievalTotal.Seconds() / n)
 	}
-
-	// Save Stage2 hits once queries are done (GetMetaData is called after the search loop)
-	if P.savedHits != nil && len(P.savedHits) > 0 && P.config.BinsConf.SaveStage2Hits != "" {
-		if data, err := json.MarshalIndent(P.savedHits, "", "  "); err == nil {
-			if err := os.WriteFile(P.config.BinsConf.SaveStage2Hits, data, 0644); err != nil {
-				logrus.Warnf("failed to write Stage2 hits: %v", err)
-			}
-		}
-	}
-
 	return meta
 }
 
-// ff formats floats without e-notation (bins/pacmann metadata uses plain numbers)
 func ff(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 type results struct {
@@ -380,10 +366,10 @@ func (P *PIRTree) DoSearch(QID string, k int) (globals.Decodable, error) {
 	if !ok {
 		return nil, fmt.Errorf("query %s not in analyzed queries file", QID)
 	}
-	bc := P.config.BinsConf
+	tc := P.config.Tree
 
-	fullTerms := query.Terms // bm25final ranks by the whole query: the client has it, only the PIR rounds pad/cut it to q
-	query.Terms, query.OriginalLength = normalizeQueryTerms(query.Terms, bc.QueryWords)
+	fullTerms := query.Terms
+	query.Terms, query.OriginalLength = normalizeQueryTerms(query.Terms, tc.QueryWords)
 	logrus.Debugf("Query %s terms (%d real): %v", QID, query.OriginalLength, query.Terms)
 
 	qIdx := -1
@@ -394,44 +380,33 @@ func (P *PIRTree) DoSearch(QID string, k int) (globals.Decodable, error) {
 	}
 
 	retrievalStarted := time.Now()
-
 	var start time.Time
 	var hitSubs []bm25.HitSubBlock
 	if P.mode == modeCentroid {
-		// no Round 1 / 2: the k_candidates groups whose centroids are nearest to the query, searched locally
 		start = time.Now()
 		if qIdx >= 0 {
-			hitSubs = P.centroids.TopGroups(P.stage3.QueryEmbeddings[qIdx], bc.KCandidates, bm25.PIRThreads)
+			hitSubs = P.centroids.TopGroups(P.stage3.QueryEmbeddings[qIdx], tc.KCandidates, bm25.PIRThreads)
 		}
 		P.centroidTotal += time.Since(start)
 	} else {
 		start = time.Now()
-		leafNodes := bm25.Round1BeamPrecomputed(P.layout, query.Terms, bc.L, P.stage1DB)
+		leafNodes := bm25.Round1BeamPrecomputed(P.layout, query.Terms, tc.L, P.stage1DB)
 		P.round1Total += time.Since(start)
-		if P.loadedHits != nil {
-			hitSubs = P.loadedHits[query.ID]
-		} else if P.stage2DB != nil {
+		if P.stage2DB != nil {
 			start = time.Now()
-			hitSubs = bm25.Round2BMWPrecomputed(P.layout, leafNodes, query.Terms, bc.S, bc.KCandidates, P.stage2DB)
+			hitSubs = bm25.Round2BMWPrecomputed(P.layout, leafNodes, query.Terms, tc.S, tc.KCandidates, P.stage2DB)
 			P.round2Total += time.Since(start)
-			if P.savedHits != nil {
-				P.savedHits[query.ID] = hitSubs
-			}
 		}
 	}
 
 	var ranked []string
 	if P.stage3 != nil {
-		var gold map[string]bool
-		if P.qrelsMap != nil {
-			gold = P.qrelsMap[query.ID]
-		}
 		var scorer func(int) float64
 		if P.mode == modeBM25Final {
 			scorer = func(doc int) float64 { return P.qtermBM25.Score(doc, fullTerms) }
 		}
 		start = time.Now()
-		docIDs, _, mrr, pool := P.stage3.RerankWith(hitSubs, qIdx, gold, P.luceneIdx, scorer)
+		docIDs, _, mrr, pool := P.stage3.RerankWith(hitSubs, qIdx, nil, P.luceneIdx, scorer)
 		P.round3Total += time.Since(start)
 		P.recordPool(query.ID, pool)
 		logrus.Debugf("Stage3 Rerank: Query %s MRR@10=%.4f, candidates=%d", query.ID, mrr, len(docIDs))
@@ -462,7 +437,6 @@ func (P *PIRTree) DoSearch(QID string, k int) (globals.Decodable, error) {
 	return results{docIDs: ranked}, nil
 }
 
-// recordPool keeps a query's candidate-pool size and, when main.go's qrels are loaded, the pool's relevant docs.
 func (P *PIRTree) recordPool(qid string, pool []string) {
 	P.poolDocs += int64(len(pool))
 	P.poolQueries++
@@ -481,8 +455,6 @@ func (P *PIRTree) recordPool(qid string, pool []string) {
 	P.pools[qid] = hits
 }
 
-// CandidatePools: qid -> the relevant docs among the candidates handed to the final ranking (main.go turns it into
-// CandidateRecall with the same qrels and calcRecall as Recall). nil if the qrels could not be loaded.
 func (P *PIRTree) CandidatePools() map[string][]string {
 	if P.relevant == nil {
 		return nil
@@ -490,62 +462,43 @@ func (P *PIRTree) CandidatePools() map[string][]string {
 	return P.pools
 }
 
-// KeepOwnRanking: bm25final's top k is already final, main.go must not re-sort it by cosine for MRR / Recall.
 func (P *PIRTree) KeepOwnRanking() bool { return P.mode == modeBM25Final }
 
-// Runtree loads the light-weight stuff (layout, docmap, queries, qrels). The
-// heavy PIR/Cuckoo setup happens in Preprocess().
 func Runtree(config *globals.Args) *PIRTree {
-	bc := config.BinsConf
+	tc := config.Tree
+	bm25.Debug = config.DebugLevel >= 1
+	bm25.StrictPIR = tc.StrictPIR
+	bm25.PIRThreads = max(pianopir.DefaultThreadNum, 1)
 
-	bm25.Debug = bc.Debug >= 1
-	bm25.StrictPIR = bc.StrictPIR
-	bm25.PIRConstantWork = bc.PIRConstantWork
-	if bc.PIRThreads < 1 {
-		logrus.Fatalf("-pir-threads must be at least 1")
-	}
-	bm25.PIRThreads = bc.PIRThreads
-
-	// client-storage knobs, all package-level in pir-old (zero values from callers
-	// that predate the flags keep the original parameters)
-	pianopir.DownloadIfCheaper = bc.PIRDownloadSmall
-	if bc.PIRChunkFactor > 0 {
-		pianopir.ChunkSizeFactor = bc.PIRChunkFactor
-	}
-	if bc.PIRQueryBudget > 0 {
-		pianopir.QueryBudgetScale = bc.PIRQueryBudget
-	}
-
-	if bc.Index == "" || bc.Queries == "" {
+	if tc.Index == "" || tc.Queries == "" {
 		logrus.Fatalf("tree needs -index and -queries")
 	}
 
 	P := &PIRTree{
 		config:    *config,
-		enablePIR: bc.Precompute && !bc.DisablePIR,
-		batchSize: uint64(bc.PIRBatchSize),
-		variant:   bc.TreeVariant,
+		enablePIR: tc.Precompute && !tc.DisablePIR,
+		batchSize: uint64(tc.PIRBatchSize),
+		variant:   tc.TreeVariant,
 		pools:     make(map[string][]string),
 	}
 
 	var err error
-	if P.mode, err = treeMode(bc.TreeVariant); err != nil {
+	if P.mode, err = treeMode(tc.TreeVariant); err != nil {
 		logrus.Fatalf("%v", err)
 	}
 	if P.variant != "" {
 		logrus.Infof("tree ablation: variant %s (mode %s)", P.variant, P.mode)
 	}
-	// centroid mode has no Round 1 / 2, the only users of the layout (and its shape B<G>_r0_s<G> has no layout.json)
-	if bc.Precompute && P.mode != modeCentroid {
-		P.layout, err = loadLayout(bc.LayoutPath)
+	if tc.Precompute && P.mode != modeCentroid {
+		P.layout, err = loadLayout(tc.LayoutPath)
 		if err != nil {
 			logrus.Fatalf("Error loading layout: %v", err)
 		}
 	} else {
-		P.layout = &bm25.LayoutWithStats{N: int(config.DBSize), B: bc.B, R: bc.R}
+		P.layout = &bm25.LayoutWithStats{N: int(config.DBSize), B: tc.B, R: tc.R}
 	}
 
-	docmapPath := filepath.Join(bc.Index, "docmap.bin")
+	docmapPath := filepath.Join(tc.Index, "docmap.bin")
 	if _, err := os.Stat(docmapPath); err == nil {
 		P.luceneIdx, err = bm25.NewLuceneIndex(docmapPath)
 		if err != nil {
@@ -556,7 +509,7 @@ func Runtree(config *globals.Args) *PIRTree {
 		logrus.Warnf("No docmap found at %s; output will use internal IDs", docmapPath)
 	}
 
-	analyzedQueriesPath := strings.Replace(bc.Queries, ".tsv", ".analyzed.json", 1)
+	analyzedQueriesPath := strings.Replace(tc.Queries, ".tsv", ".analyzed.json", 1)
 	data, err := os.ReadFile(analyzedQueriesPath)
 	if err != nil {
 		logrus.Fatalf("Error reading analyzed queries file %s: %v", analyzedQueriesPath, err)
@@ -569,10 +522,6 @@ func Runtree(config *globals.Args) *PIRTree {
 		P.queryMap[q.ID] = q
 	}
 
-	if bc.Qrels != "" {
-		P.qrelsMap = loadQrels(bc.Qrels)
-	}
-	// main.go's qrels (the ones Recall is computed against), for CandidateRecall
 	if rel, err := bins.LoadQrels(config.DatasetMeta.Qrels); err != nil {
 		logrus.Warnf("can't load %s (%v): no CandidateRecall", config.DatasetMeta.Qrels, err)
 	} else {
@@ -580,15 +529,15 @@ func Runtree(config *globals.Args) *PIRTree {
 	}
 
 	if P.mode == modeBM25Final {
-		if bc.BM25Dir == "" {
+		if tc.BM25Dir == "" {
 			logrus.Fatalf("-treeVariant %s needs -bm25-dir (tree/build_bm25_qterms.py)", P.variant)
 		}
-		P.qtermBM25, err = bm25.LoadQTermBM25(bc.BM25Dir, bc.K1, bc.BParam)
+		P.qtermBM25, err = bm25.LoadQTermBM25(tc.BM25Dir, tc.K1, tc.BParam)
 		if err != nil {
 			logrus.Fatalf("bm25final: %v", err)
 		}
 		if P.luceneIdx != nil && P.luceneIdx.GetStats().NumDocs != P.qtermBM25.N {
-			logrus.Fatalf("bm25final: %s has %d docs, the docmap %d: built for another doc order?", bc.BM25Dir,
+			logrus.Fatalf("bm25final: %s has %d docs, the docmap %d: built for another doc order?", tc.BM25Dir,
 				P.qtermBM25.N, P.luceneIdx.GetStats().NumDocs)
 		}
 		missing := 0
@@ -599,28 +548,13 @@ func Runtree(config *globals.Args) *PIRTree {
 				}
 			}
 		}
-		logrus.Infof("bm25final: postings of %d query terms from %s (N=%d avgdl=%.2f k1=%g b=%g); %d query term occurrences have none (not in the index)",
-			P.qtermBM25.Terms(), bc.BM25Dir, P.qtermBM25.N, P.qtermBM25.AvgDL, bc.K1, bc.BParam, missing)
-	}
-
-	if bc.LoadStage2Hits != "" {
-		raw, err := os.ReadFile(bc.LoadStage2Hits)
-		if err != nil {
-			logrus.Warnf("failed to read load-stage2-hits %s: %v", bc.LoadStage2Hits, err)
-		} else if err := json.Unmarshal(raw, &P.loadedHits); err != nil {
-			logrus.Warnf("failed to parse load-stage2-hits JSON: %v", err)
-			P.loadedHits = nil
-		}
-	}
-	if bc.SaveStage2Hits != "" {
-		P.savedHits = make(map[string][]bm25.HitSubBlock)
+		logrus.Infof("bm25final: postings of %d query terms from %s (N=%d avgdl=%.2f k1=%g b=%g); %d missing occurrences",
+			P.qtermBM25.Terms(), tc.BM25Dir, P.qtermBM25.N, P.qtermBM25.AvgDL, tc.K1, tc.BParam, missing)
 	}
 
 	return P
 }
 
-// normalizeQueryTerms pads or truncates the query terms to a fixed length.
-// Padding uses OOV tokens: they still cost the same Cuckoo probes but score zero.
 func normalizeQueryTerms(terms []string, targetLength int) ([]string, int) {
 	originalLen := len(terms)
 	if targetLength <= 0 {
@@ -636,30 +570,6 @@ func normalizeQueryTerms(terms []string, targetLength int) ([]string, int) {
 		normalized[i] = fmt.Sprintf("__pir_padding_%d__", i)
 	}
 	return normalized, originalLen
-}
-
-// loadQrels loads qrels file (columns: qid _ docid relevance, i.e. TREC format) into map[qid]set(docid)
-func loadQrels(path string) map[string]map[string]bool {
-	m := make(map[string]map[string]bool)
-	f, err := os.Open(path)
-	if err != nil {
-		logrus.Warnf("failed to open qrels %s: %v", path, err)
-		return m
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		parts := strings.Fields(scanner.Text())
-		if len(parts) < 3 {
-			continue
-		}
-		qid, docid := parts[0], parts[2]
-		if _, ok := m[qid]; !ok {
-			m[qid] = make(map[string]bool)
-		}
-		m[qid][docid] = true
-	}
-	return m
 }
 
 func loadLayout(path string) (*bm25.LayoutWithStats, error) {

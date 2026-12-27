@@ -280,13 +280,13 @@ if __name__ == '__main__':
     import sys
 
     import load_results
-    import plot_pareto_single as ps
+    import plot_pareto_vs_latency as pvl
 
     g.setup_logging()
     data = load_results.load_results()
     keys = ['mrr', 'recall', 'faithfulness', 'answer_relevancy']
     for dataset in sys.argv[1:] or g.DATASETS:
-        for method, runs in ps.method_runs(data, dataset).items():
+        for method, runs in pvl.method_runs(data, dataset).items():
             add_ci(runs, keys)
             for r in runs:
                 cells = []

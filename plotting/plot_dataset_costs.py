@@ -8,7 +8,7 @@ every method as a point, the Pareto frontier over all methods as a black line.
 
 By default that is MRR@10 / Recall@10 down the rows and WAN latency, LAN
 latency and client storage across the columns, i.e. a 2x3 grid per dataset and
-six figures for g.REBUTTAL_DATASETS.
+six figures for g.PAPER_DATASETS.
 
 Everything you'd want to change is in the CONFIG block below:
     ROWS / COLS        which run keys go on y (one per row) and x (one per column)
@@ -42,7 +42,7 @@ import select_configs as sc
 
 K = g.K_MAIN
 
-DATASETS = g.REBUTTAL_DATASETS   # one figure each; g.DATASETS follows the DATASETS=... env var instead
+DATASETS = g.PAPER_DATASETS   # one figure each; g.DATASETS follows the DATASETS=... env var instead
 
 ROWS = ['mrr', 'recall']         # y key of each row (any run key: 'mrr_pre_rerank', 'faithfulness', ...)
 COLS = ['wan_time', 'lan_time', 'client_storage_mb']   # x key of each column. Others: 'total_time',
@@ -94,7 +94,7 @@ AXES = {
     ('fever', 'client_storage_mb'): dict(lim=(0, 4 * 1024), ticks=[0, 1024, 2 * 1024, 3 * 1024, 4 * 1024]),
 
     # Set lim=None on any line to go back to fitting the data.
-    ('msmarco', 'mrr'):               dict(lim=(0, 0.35), ticks=[0, 0.1, 0.2, 0.3]),
+    ('msmarco', 'mrr'):               dict(lim=(0, 0.4), ticks=[0, 0.1, 0.2, 0.3, 0.4]),
     ('msmarco', 'recall'):            dict(lim=(0, 0.6),  ticks=[0, 0.2, 0.4, 0.6]),
     ('msmarco', 'wan_time'):          dict(lim=(0.045, 20), ticks=[0.1, 1, 10]),   # seconds, log (data: 58ms-15.6s)
     ('msmarco', 'lan_time'):          dict(lim=(0.006, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 7.6ms-6.0s)
@@ -113,7 +113,7 @@ AXES = {
     ('nq', 'client_storage_mb'):      dict(lim=(0, 4.2 * 1024), ticks=[0, 1024, 2 * 1024, 3 * 1024, 4 * 1024]),
 
     ('msmarco-v2-25m', 'mrr'):               dict(lim=(0, 0.3),  ticks=[0, 0.1, 0.2, 0.3]),
-    ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.45), ticks=[0, 0.15, 0.3, 0.45]),
+    ('msmarco-v2-25m', 'recall'):            dict(lim=(0, 0.6), ticks=[0, 0.2, 0.4, 0.6]),
     ('msmarco-v2-25m', 'wan_time'):          dict(lim=(0.06, 20), ticks=[0.1, 1, 10]),   # seconds, log (data: 78ms-15.4s)
     ('msmarco-v2-25m', 'lan_time'):          dict(lim=(0.01, 10), ticks=[0.01, 0.1, 1, 10]),   # seconds, log (data: 14ms-6.0s)
     ('msmarco-v2-25m', 'client_storage_mb'): dict(lim=(0, 12 * 1024), ticks=[0, 4 * 1024, 8 * 1024, 12 * 1024]),

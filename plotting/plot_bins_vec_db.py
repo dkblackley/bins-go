@@ -1,6 +1,6 @@
 """
 What the separate embedding DB costs, in the look of plot_bins_ablation_grid.py
-and plot_pareto_grid.py (their panel size, gaps, font sizes and evenly spaced
+and plot_utils.py (their panel size, gaps, font sizes and evenly spaced
 ticks), with bars drawn like plot_best_histograms.py:
 
     figures/bins_vec_db_quality.pdf   bars: one panel per QUALITY_KEYS metric, and in
@@ -22,7 +22,7 @@ own (embeddings on), which is one more PIR round. The bars show whether that
 buys any quality; the lines show what it costs.
 
 Every y axis gets N_TICKS evenly spaced ticks with the first and the last on
-the ends of the axis (plot_pareto_grid.even_ticks), and the costs carry their
+the ends of the axis (plot_utils.even_ticks), and the costs carry their
 unit in each tick ('1.3ms', '0.4MB').
 
 This replaces plot_bins_stages.py and the vec0/vec1 half of
@@ -38,7 +38,7 @@ from matplotlib.patches import Patch
 
 import globals as g
 import load_results
-import plot_pareto_grid as pg
+import plot_utils as pg
 import plot_utils as pu
 
 K = g.K_ABLATION
@@ -145,7 +145,7 @@ X_LIM = (0, 500)
 X_LABEL = 'Docs per Bin'
 
 # ==========================================
-# SIZES (borrowed from plot_pareto_grid.py, as plot_bins_ablation_grid.py does;
+# SIZES (defaults borrowed from plot_utils.py, as plot_bins_ablation_grid.py does;
 # put numbers in place of the pg.* ones to tune this file on its own)
 # ==========================================
 

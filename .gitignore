@@ -1,85 +1,75 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# Go binaries, test binaries, and coverage artifacts
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-
-# Test binary, built with `go test -c`
 *.test
-
-# Code coverage profiles and other test artifacts
 *.out
 coverage.*
 *.coverprofile
 profile.cov
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
-go.work
-go.work.sum
-
-# env file
-.env
-
-# Editor/IDE (no leading spaces: git reads them as part of the pattern)
-.idea/
-.vscode/
-
-
-/index_*
-
-*.csv
-*.json
-*.npy
-
-# emacs debug files
-\#*\#
-
-*.err
-*.out
-*.jsonl
-
-*.tsv
-
 app
-data/
-figures/
-*.pdf
-simplepir_bench
-pir_app_tiptoe
-__pycache__/
 pir_app
-# every pir_app build (run_me.sh); ./pir_app is a symlink to the newest
+pir_app_tiptoe
 /bin/
 
-# -noram scratch files (pir_app -noram, one folder per run, deleted at the end)
-temp_storage/
-/ /
-/~/
+# Go workspace and env files
+go.work
+go.work.sum
+.env
 
-# logs: check_runs.sh / run_me.sh write logs/check/<timestamp>/ and logs/run_me/ on every call; slurm logs
+# Datasets, embeddings, models, and run outputs
+*.json
+*.jsonl
+*.csv
+*.tsv
+*.npy
+*.npy.ids
+*.faiss
+*.bin
+*.ngt
+data/
+datasets_data/
+results/
+results_local/
+results_simulated/
+baselines_out/
+
+# Plots and generated figures
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.eps
+figures/
+plots/
+plotting/figures/
+
+# Indexes, caches, logs, and scratch files
+index_*/
+indexes/
+cuckoo_cache*/
+temp_storage/
 logs/
 *.log
+*.err
+*_out.txt
+*_fails
+*.bak
+*.orig
+Pacmanntemp_doc*/
+pacmanntemp_doc*/
 
-# Python bytecode anywhere
+# Python, IDE, AI tooling, and local paper drafts
+__pycache__/
 *.pyc
-
-# scratch indexes / caches written by local runs
-Pacmanntemp_doc/
-pacmanntemp_doc_delete/
-cuckoo_cache/
-cuckoo_cache_abl/
-
-# Nextcloud sync conflicts
-*conflicted copy*
-
-# LaTeX paper folder
+.idea/
+.vscode/
+plotting/skills/
 plotting/PILLAR/
-plotting/_backup/
+plotting/_backup*/
 
+# Sync conflicts
+*conflicted copy*

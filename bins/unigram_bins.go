@@ -1,10 +1,4 @@
-// unigram_simple.go
-// Minimal testing helper: treat every vocab term as a unigram (n=1),
-// and either (A) build a simple token->docs lookup using single-term BM25,
-// or (B) assign each token to D hash bins without any scoring.
-//
-// Drop this next to your existing files (package main). If you already
-// declared the BM25 interface or NgramIndex elsewhere, delete the duplicates.
+// unigram_bins.go: builds keyword-to-doc hash bins using single-term BM25.
 
 package bins
 
@@ -26,23 +20,11 @@ import (
 	"github.com/blugelabs/bluge/analysis/lang/en"
 	"github.com/blugelabs/bluge/analysis/token"
 	"github.com/blugelabs/bluge/analysis/tokenizer"
-	"github.com/dkblackley/bins-go/globals"
-	"github.com/dkblackley/bins-go/pianopir"
+	"pillar/globals"
+	"pillar/pianopir"
 	"github.com/schollz/progressbar/v3"
 	"github.com/sirupsen/logrus"
 )
-
-type Config struct {
-	K         uint
-	D         uint
-	MaxBins   uint
-	Filenames bool
-	Threshold uint
-}
-
-func doBM25Search(queries []string, path_to_corpus string) {
-
-}
 
 func strictEnglishAnalyzer() *analysis.Analyzer {
 	return &analysis.Analyzer{
@@ -115,15 +97,12 @@ func MakeUnigramDB(reader *bluge.Reader, dataset globals.DatasetMetadata, config
 	logrus.Infof("Total items in vocab: %d", total_items_in_set)
 	config.Metadata["VocabSize"] = strconv.Itoa(total_items_in_set)
 
-	// realBinSize := uint(float64(total_items_in_set) * config.BinSize)
-	realBinSize := config.BinSize
+	realBinSize := config.Bins.BinSize
 
 	logrus.Infof("Size of/number of bins: %d ", realBinSize)
 	config.Metadata["RealBinSize"] = strconv.Itoa(int(realBinSize))
 
-	//// Very 'hacky' a mapping to a 'set' which is a mapping to globals. Is converted into a regular bin at the end.
-	//setsBins := make(map[uint]map[string]struct{})
-	// Can't use the set because round robin requires structure and set is unorganised
+	// Cannot use a set because round-robin merging requires ordered slices.
 	binsOrder := make(map[uint][]string)
 	// bin -> how many unigrams have landed here. Drives the round-robin stride.
 	binHits := make(map[uint]uint)
@@ -157,7 +136,7 @@ func MakeUnigramDB(reader *bluge.Reader, dataset globals.DatasetMetadata, config
 					if i >= hi {
 						return
 					}
-					topDocs[i-lo] = searchTopDocs(reader, words[i], int(config.DocsPerBin))
+					topDocs[i-lo] = searchTopDocs(reader, words[i], int(config.Bins.DocsPerBin))
 					bar.Add(1)
 				}
 			}()
@@ -165,9 +144,9 @@ func MakeUnigramDB(reader *bluge.Reader, dataset globals.DatasetMetadata, config
 		wg.Wait()
 
 		for i := lo; i < hi; i++ {
-			for d := uint(0); d <= config.DChoice; d++ {
+			for d := uint(0); d <= config.Bins.DChoice; d++ {
 				var bin_index = hashTokenChoice(words[i], d)
-				mergeIntoBin(binsOrder, binHits, uint(bin_index)%realBinSize, topDocs[i-lo], config.DocsPerBin)
+				mergeIntoBin(binsOrder, binHits, uint(bin_index)%realBinSize, topDocs[i-lo], config.Bins.DocsPerBin)
 			}
 			topDocs[i-lo] = nil
 		}
@@ -287,30 +266,14 @@ func mergeIntoBin(binsOrder map[uint][]string, binHits map[uint]uint, bin uint, 
 	binsOrder[bin] = merged
 }
 
-//func add(sets map[uint]map[string]struct{}, bin uint, word string) {
-//	if sets[bin] == nil {
-//		sets[bin] = make(map[string]struct{})
-//	}
-//	sets[bin][word] = struct{}{}
-//}
-
 // queryTermStats counts, over every query searched, the analysed terms and how many queries -maxTerms cut.
 var queryTermStats struct{ queries, terms, truncated atomic.Int64 }
 
-// queryBinIndices hashes a query's analysed terms to bins (one ID-DB lookup each), keeping only the first maxTerms
-// terms when maxTerms > 0 (the tree's -q keeps the first q* the same way).
-func queryBinIndices(text string, dChoice uint, nBins int, maxTerms uint) []uint64 {
-	return queryBinIndicesBalanced(text, dChoice, nBins, maxTerms, nil)
-}
-
-// queryBinIndicesBalanced is queryBinIndices with constant-work safety and Power-of-Two-Choices scheduling:
-//   - In max mode (or when pir == nil): unchanged from queryBinIndices.
-//   - In constant-work modes (drop / bound): deduplicates repeated query terms, caps the term count at
-//     pir.Config().BatchSize (so queries longer than BatchSize never leak their length), and chooses among the
-//     term's d = 0..dChoice candidate bins (all populated by MakeUnigramDB) whichever lands in the least-loaded
-//     partition under pir's public permutation. Purely local to the client; the server's view is unchanged.
+// queryBinIndicesBalanced analyses text, applies maxTerms, deduplicates repeated terms,
+// caps at pir's public BatchSize, and selects each term's least-loaded candidate bin
+// across d = 0..dChoice using Power-of-Two-Choices over pir's public partition map.
 func queryBinIndicesBalanced(text string, dChoice uint, nBins int, maxTerms uint, pir *pianopir.SimpleBatchPianoPIR) []uint64 {
-	tokens := strictEnglishAnalyzer().Analyze([]byte(text))
+	tokens := binsAnalyzer.Analyze([]byte(text))
 	queryTermStats.queries.Add(1)
 	queryTermStats.terms.Add(int64(len(tokens)))
 	if maxTerms > 0 && len(tokens) > int(maxTerms) {
@@ -324,17 +287,14 @@ func queryBinIndicesBalanced(text string, dChoice uint, nBins int, maxTerms uint
 	return selectBinIndices(terms, dChoice, nBins, pir)
 }
 
-// selectBinIndices maps analysed query terms to bin indices, using Power-of-Two-Choices over d = 0..dChoice
-// and capping at BatchSize when pir is in a constant-work mode (drop / bound).
 func selectBinIndices(terms []string, dChoice uint, nBins int, pir *pianopir.SimpleBatchPianoPIR) []uint64 {
-	if !pianopir.ConstantWork() || pir == nil || nBins <= 0 {
+	if pir == nil || nBins <= 0 {
 		indices := make([]uint64, len(terms))
 		for i, t := range terms {
 			indices[i] = hashTokenChoice(t, dChoice) % uint64(nBins)
 		}
 		return indices
 	}
-	// Deduplicate repeated query terms and cap at public BatchSize so publicN never exceeds BatchSize.
 	maxBatch := int(pir.Config().BatchSize)
 	unique := make([]string, 0, min(len(terms), maxBatch))
 	seen := make(map[string]struct{}, len(terms))
@@ -352,7 +312,6 @@ func selectBinIndices(terms []string, dChoice uint, nBins int, pir *pianopir.Sim
 	load := make([]int, max(partNum, 1))
 	indices := make([]uint64, len(unique))
 	for i, t := range unique {
-		// Check dChoice first so ties keep the same bin as the legacy single-choice path.
 		bestBin := hashTokenChoice(t, dChoice) % uint64(nBins)
 		bestPart := int(pir.PartitionOf(bestBin))
 		bestLoad := load[bestPart]

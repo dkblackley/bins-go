@@ -27,6 +27,9 @@ func TestBatchPIRDownloadIfCheaper(t *testing.T) {
 	if meta["ClientStorageMB"] == "" || meta["TotalByteSent"] != "0" || meta["DownloadedDB"] != "true" {
 		t.Fatalf("metadata: %v", meta)
 	}
+	if pm := pir.PreprocMetrics(); pm["PreprocBytes"] == 0 || pm["PreprocCount"] != 1 {
+		t.Fatalf("downloaded PreprocMetrics: %v", pm)
+	}
 	if pir.LocalStorageSize() != 3000*16 || pir.FinishedBatchNum+1 >= pir.SupportBatchNum {
 		t.Fatalf("storage %v, support %v", pir.LocalStorageSize(), pir.SupportBatchNum)
 	}

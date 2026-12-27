@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	pianopir "github.com/dkblackley/bins-go/pir-old"
 	"hash/fnv"
 	"io"
 	"math"
@@ -132,7 +131,7 @@ func (table *CuckooTable) verifyResponse(slot uint64, response []uint64) error {
 		return fmt.Errorf("%s Cuckoo slot %d returned %d words; want %d", table.Name, slot, len(response), table.EntryWords)
 	}
 	if droppedRow(response) {
-		return nil // left out by -pir-batch-mode drop: an all-zero row, decodes as "not found"
+		return nil // dropped by constant-work BatchPIR: an all-zero row decodes as "not found"
 	}
 	expected := table.Data[slot*table.EntryWords : (slot+1)*table.EntryWords]
 	for word := range expected {
@@ -284,7 +283,7 @@ func buildOrLoadCuckooTable(
 				}
 				fmt.Printf("%s Cuckoo: cached at %s\n", name, cachePath)
 				// Use the cache file (read-only mmap) from here on and let the heap copy go: otherwise every table
-				// built in this run stays on the heap for the whole run (Stage1 levels + Stage2: ~14 GB on dbpedia,
+				// built in this run stays on the heap for the whole run,
 				// hundreds of GB on msmarco-v2), while a run that finds the cache needs none of it. Same bytes.
 				if mapped, loadErr := loadCuckooTable(cachePath, name, itemCount, slotCount, entryWords, valueBytes, sourceTag, config); loadErr == nil {
 					table.Data = nil
@@ -545,13 +544,9 @@ func forEachIDMapRecord(path string, visit func(termID, nodeID uint32, rowIndex 
 	}
 }
 
-// droppedRow reports whether a PIR response is a row left out by a constant-work partition cap
-// (BatchDrop, or a rare 2^-16 tail overflow in bound mode): those come back all zero, so StrictPIR
-// must not compare them with the plaintext.
+// droppedRow reports whether a PIR response is an all-zero row dropped by the
+// constant-work partition cap so StrictPIR does not compare it with plaintext.
 func droppedRow(response []uint64) bool {
-	if !PIRConstantWork && !pianopir.BatchDrop {
-		return false
-	}
 	for _, w := range response {
 		if w != 0 {
 			return false

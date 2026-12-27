@@ -70,25 +70,25 @@ Y_LIMS = {              # per-(dataset, metric) ranges, so each plot fills its a
                         # (4 steps) holding the whole frontier, bars included, and a point of every method
     ('msmarco', 'mrr'): (0.12, 0.36),
     ('scifact', 'mrr'): (0.55, 0.7),
-    ('msmarco', 'recall'): (0.2, 0.6),
+    ('msmarco', 'recall'): (0.15, 0.75),
     ('scifact', 'recall'): (0.74, 0.86),
-    ('msmarco', 'answer_relevancy'): (0.6, 0.84),
+    ('msmarco', 'answer_relevancy'): (0.45, 0.85),
     ('scifact', 'answer_relevancy'): (0.525, 0.75),
-    ('msmarco', 'faithfulness'): (0.75, 0.95),
+    ('msmarco', 'faithfulness'): (0.8, 0.96),
     ('scifact', 'faithfulness'): (0.55, 0.76),
     ('fever', 'mrr'): (0.3, 0.9),
     ('fever', 'recall'): (0.35, 0.95),
     ('fever', 'answer_relevancy'): (0.4, 0.8),
-    ('fever', 'faithfulness'): (0.75, 0.9),
+    ('fever', 'faithfulness'): (0.7, 0.9),
 }
 Y_TICK_STEP = 0.1       # one gridline and one label every 0.1
 Y_TICK_STEPS = {
 ('msmarco', 'mrr'): 0.06,
 ('scifact', 'mrr'): 0.05,
 ('scifact', 'recall'): 0.04,
-('msmarco', 'recall'): 0.1,
-('msmarco', 'faithfulness'): 0.05,
-('msmarco', 'answer_relevancy'): 0.06,
+('msmarco', 'recall'): 0.15,
+('msmarco', 'faithfulness'): 0.04,
+('msmarco', 'answer_relevancy'): 0.1,
 ('scifact', 'answer_relevancy'): 0.075,
 ('scifact', 'faithfulness'): 0.07,
 ('fever', 'mrr'): 0.15,
@@ -137,7 +137,7 @@ MARKER_SIZE = g.MARKER_SIZE         # in points: big enough to read the shape, n
 MARKER_EDGE = 0         # white ring around a marker, in points (0 = none), so two methods
                         # landing on the same spot stay apart
 FRONTIER_EDGE = 0.6     # black outline around the points on the global frontier, in points
-                        # (0 = none), as in plot_pareto_grid.py. Their error bars get the same
+                        # (0 = none). Their error bars get the same
                         # outline, joined to the marker's into one shape (see draw_outlined)
 FRONTIER_EDGE_COLOR = '#000000'
 CI = True               # error bars: the confidence interval of each point's mean over the queries
@@ -193,7 +193,7 @@ X_LOG_AXES = {          # (dataset, x key) -> (lo, hi, ticks): a log x axis with
     #                                                            # (0.66 .. 15.4 s) and every method, Coeus' cheapest at 111.9 s
     # ('msmarco', 'wan_time'): (0.5, 16.0, (0.5, 1, 2, 4, 8, 16)),   # 6 ticks, x2 each: frontier tops out at
     #                                                            # 15.4 s, so its last marker is cut off at 16
-    ('msmarco', 'wan_time'): (0.5, 20.0, (0.5, 1, 2, 5, 10, 20)),   # 6 ticks, 1/2/5: the whole frontier
+    ('msmarco', 'wan_time'): (0.1, 10.0, (0.1, 0.3, 0.7, 1.5, 4, 10)),   # 6 ticks, 1/2/5: the whole frontier
     #                                                            # (0.66 .. 15.4 s) with room at the top, no Coeus
     # ('msmarco', 'wan_time'): (0.6, 150.0, (0.6, 4, 25, 150)),  # every method has a point (Coeus' cheapest is 111.9 s)
     # ('fever', 'wan_time'): (0.1, 11.0, (0.1, 0.5, 2, 11)),   # and the cheap end would be squashed on a

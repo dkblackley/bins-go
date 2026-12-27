@@ -10,11 +10,6 @@ var Debug bool
 // and never substitutes a plaintext row after a PIR failure.
 var StrictPIR bool
 
-// PIRConstantWork enables public fixed partition padding and dummy server work
-// for client-cache hits. This makes online timings substantially less dependent
-// on the queried terms, at the cost of additional PIR work.
-var PIRConstantWork bool
-
 // PIRThreads controls how many independent BatchPIR partitions are processed
 // concurrently. Queries within a partition remain sequential because a Piano
 // client mutates its hint and cache state on every query.

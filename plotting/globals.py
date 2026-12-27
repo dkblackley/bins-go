@@ -23,104 +23,43 @@ from matplotlib.patches import Circle, Polygon
 # PATHS
 # ==========================================
 
-RESULTS_DIR = os.environ.get('RESULTS_DIR', '/scratch/dblackle/results')
-# Several directories can be given separated by ':' (os.pathsep), e.g. when the
-# baselines write their runs somewhere else:
-#   RESULTS_DIR=/data/results:/data/tiptoe:/data/coeus python main.py
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.normpath(os.path.join(_HERE, '..'))
+RESULTS_DIR = os.environ.get('RESULTS_DIR', os.path.normpath(os.path.join(_REPO_ROOT, '..', 'results')))
+# Several directories can be given separated by ':' (os.pathsep), e.g.:
+#   RESULTS_DIR=/data/results:/data/tiptoe:/data/coeus python main.py
 
-# Searched as well as RESULTS_DIR, because the baselines (baselines/*/run_*.py)
-# write their runs to their own folders. Relative paths are relative to this
-# file, not to where you run python from. Folders that don't exist are skipped
-# quietly (e.g. on the cluster). Override with EXTRA_RESULTS_DIRS=a:b, or set it
-# to '' to only read RESULTS_DIR.
+# Searched in addition to RESULTS_DIR for baseline outputs (relative to this file).
+# Override with EXTRA_RESULTS_DIRS=a:b, or '' to read RESULTS_DIR only.
 EXTRA_RESULTS_DIR = os.environ.get('EXTRA_RESULTS_DIRS', os.pathsep.join([
     '../../../../datasets/tiptoe',
     '../../../../datasets/coeus',
-    '../../../../datasets/results',   # this machine: the tiptoe_* / coeus_* runs live here
+    '../../../../datasets/results',
 ]))
 EXTRA_RESULTS_DIRS = [os.path.normpath(os.path.join(_HERE, d))
                       for d in EXTRA_RESULTS_DIR.split(os.pathsep) if d]
 
 RESULTS_DIRS = [d for d in RESULTS_DIR.split(os.pathsep) if d]
-# Only these methods' folders are read from EXTRA_RESULTS_DIRS, so a mixed folder like datasets/results (old real bins /
-# tree runs next to the baselines) only contributes its baselines. EXTRA_METHODS="" reads every method there.
 EXTRA_METHODS = os.environ.get('EXTRA_METHODS', 'tiptoe coeus').split()
 
-# Simulated runs (SIMULATE=1, run_me.sh's default): same quality, bytes, LAN/WAN and client storage as a real run, but
-# every server timing (TotalAnswerTime, PreprocessingTime, ...) is -1, loaded as NaN. With FALLBACK_TO_SIMULATED on,
-# load_results() takes each config from RESULTS_DIRS when it has a metadata.json there, else from these folders, and
-# marks every run with run['source'] = 'real' / 'simulated'. FALLBACK_TO_SIMULATED=0 reads RESULTS_DIRS only.
-# default: hopper's folder there, else ../datasets/results_simulated next to this repo (this machine)
-_SIM_DEFAULT = '/scratch/dblackle/results_simulated'
-if not os.path.isdir(_SIM_DEFAULT):
-    _SIM_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results_simulated'))
+# Simulated runs (-simulate): same quality, bytes, LAN/WAN, and client storage as real runs, with server
+# timings recorded as -1 (loaded as NaN).
+_SIM_DEFAULT = os.path.normpath(os.path.join(_REPO_ROOT, '..', 'results_simulated'))
 SIMULATED_RESULTS_DIR = os.environ.get('SIMULATED_RESULTS_DIR', _SIM_DEFAULT)
 SIMULATED_RESULTS_DIRS = [d for d in SIMULATED_RESULTS_DIR.split(os.pathsep) if d]
-# BatchPIR mode of the bins / pacmann / tree runs to load (pianopir/constant_work.go, slurm_common.sh PIR_BATCH_MODE):
-# drop (default since 2026-12-15: PACMANN's constant-work partial batch retrieval, folders end in _drop), bound (public
-# bound, _bound), max (every run before 2026-12-12, old folder names with no suffix). 'all' loads every
-# mode, each run tagged run['batch_mode']: for comparing modes, not for the normal plots (each config would appear once
-# per mode). Real timings (REAL_TIMINGS) are still read from the real run's folder of the same name without the suffix.
-PIR_BATCH_MODE = os.environ.get('PIR_BATCH_MODE', 'drop')
-if PIR_BATCH_MODE not in ('max', 'drop', 'bound', 'all'):
-    raise ValueError(f"PIR_BATCH_MODE={PIR_BATCH_MODE!r}: want max, drop, bound or all")
 FALLBACK_TO_SIMULATED = os.environ.get('FALLBACK_TO_SIMULATED', '1') != '0'
-# ONLY_SIMULATED (on by default): read SIMULATED_RESULTS_DIRS only, no RESULTS_DIRS and no fallback to a real run
-# when a simulated one is missing. EXTRA_RESULTS_DIRS (Tiptoe/Coeus, always simulated) are still read. Overrides
-# FALLBACK_TO_SIMULATED. Every run gets source='simulated'. ONLY_SIMULATED=0 brings the real runs back.
 ONLY_SIMULATED = os.environ.get('ONLY_SIMULATED', '1') != '0'
-# REAL_TIMINGS (on): every run is the SIMULATED run (quality, bytes, WAN, client storage, RAGAS), and only its timing
-# keys -- total_time (TotalAnswerTime), preprocessing_time, maintenance_time, rerank_time, graph_generation_time, and
-# their per-DB splits -- come from the REAL run of the same config in REAL_RESULTS_DIRS (run['timing_source'] =
-# 'real'). Simulated runs record no timings, so a plot or table that uses one gets it from the real sweep; a config
-# with no real run keeps NaN and is listed (load_results.MISSING_REAL_TIMINGS, require_real_timings(), and an error
-# from plot_utils.xy when a timing axis loses runs). Only real runs that say "Simulated": "false" are used (the
-# pre-November ones don't record it). REAL_TIMINGS=0: no real runs read at all.
+# REAL_TIMINGS: copy timing keys (total_time, preprocessing_time, maintenance_time, rerank_time,
+# graph_generation_time) from matching real runs in REAL_RESULTS_DIRS onto simulated runs.
 REAL_TIMINGS = os.environ.get('REAL_TIMINGS', '1') != '0'
-# REAL_DATASETS (off by default): instead load these datasets' bins / pacmann / tree runs entirely from the REAL runs
-# (REAL_RESULTS_DIRS), every other dataset from the simulated ones (msmarco-v2 and its subsets have no real runs). Real runs carry server timings
-# (TotalAnswerTime, PreprocessingTime); Bin / Tree give the same MRR, bytes and WAN as their simulated runs, PACMANN
-# rebuilds its graph per run so its MRR differs by up to 0.07. Tiptoe / Coeus: real or simulated per run (metadata).
-# REAL_DATASETS="" = simulated everywhere (the old behaviour). Locally the real runs live in ../datasets/results, the same
-# folder as on hopper (metadata.json is all the loader needs; query_scores.json for reviewer_tables.py's Table 3):
-#   rsync -am --include='bins_*/' --include='pacmann_*/' --include='tree_*/' --include='*/metadata.json' \
-#     --include='*/query_scores.json' --exclude='*' hopper:/scratch/dblackle/results/ <that folder>/
-REAL_DATASETS = os.environ.get('REAL_DATASETS', '').split()   # e.g. "scifact msmarco nq fever"
-_REAL_DEFAULT = '/scratch/dblackle/results'
-if not os.path.isdir(_REAL_DEFAULT):
-    _REAL_DEFAULT = os.path.normpath(os.path.join(_HERE, '../../../../datasets/results'))
+REAL_DATASETS = os.environ.get('REAL_DATASETS', '').split()
+_REAL_DEFAULT = os.path.normpath(os.path.join(_REPO_ROOT, '..', 'results'))
 REAL_RESULTS_DIRS = [d for d in os.environ.get('REAL_RESULTS_DIR', _REAL_DEFAULT).split(os.pathsep) if d]
-# RAGAS scores (faithfulness / answer relevancy) were only ever computed on the simulated runs (rag-eval writes them into
-# results_simulated/<folder>/metadata.json). With this on, a real run without them takes them from the simulated run of
-# the same config (run['rag_from'] = 'simulated', run['rag_dir'] = that folder, where confidence.py finds the
-# rag_ragas_*.csv). Exact for PILLAR-Bin / Tree: their real and simulated runs retrieve the same documents (identical
-# MRR / Recall). PACMANN rebuilds its graph per run, so for it the scores belong to the simulated run's retrieval
-# (MRR within 0.005 on MS MARCO / NQ, 0.03 on SciFact / FEVER for the evaluated configs). RAGAS_FROM_SIMULATED=0: off.
 RAGAS_FROM_SIMULATED = os.environ.get('RAGAS_FROM_SIMULATED', '1') != '0'
-# REAL_FALLBACK (on): on a REAL_DATASETS dataset, a config with no real run yet (e.g. the real tree runs still to finish
-# on msmarco / fever / nq) uses its simulated run (source 'simulated'), so the grids stay complete; counted in the log.
-# Bin / Tree simulated runs give the same quality, bytes and online WAN as real ones, only no timings.
-# REAL_FALLBACK=0: strict, such configs are left out (load_results.LEFT_OUT_NO_REAL lists them).
 REAL_FALLBACK = os.environ.get('REAL_FALLBACK', '1') != '0'
-# ONLY_CURRENT_GRID (off by default since 2026-12-17, when current_grid.txt was removed: every folder of the
-# PIR_BATCH_MODE, i.e. every _drop folder there is, loads). ONLY_CURRENT_GRID=1 loads a bins / pacmann / tree run only
-# when its folder is in CURRENT_GRID_FILE, the snapshot of what run_me.sh's grids produce (plotting/save_current_grid.sh
-# writes it; names with or without the _drop / _bound suffix both match), so older grids' leftovers and the
-# fixed-MRR-only extras (tree_sweep_grid.sh SWEEP=lowmrr) stay out. The fixed-MRR scripts (frozen_values, fixed_recall,
-# plot_fixed_mrr) pass only_grid=False and see every run either way. Tiptoe / Coeus are never filtered.
-ONLY_CURRENT_GRID = os.environ.get('ONLY_CURRENT_GRID', '0') == '1'
-CURRENT_GRID_FILE = os.environ.get('CURRENT_GRID_FILE', os.path.join(_HERE, 'current_grid.txt'))
 GRID_METHODS = ('bins', 'pacmann', 'tree')
-# the vec0 client-storage sweep (bins_vec0_..._vb<B>_vr<R>_ib<I>: embedding-DB batch / rounds, ID-DB batch) loads as more
-# PILLAR-Bin configs, so the method comparisons can pick them; INCLUDE_VEC0_SWEEP=0 leaves them out everywhere
+# Load vec0 client-storage sweep runs (bins_vec0_..._vb<B>_vr<R>_ib<I>) alongside regular PILLAR-Bin configs.
 INCLUDE_VEC0_SWEEP = os.environ.get('INCLUDE_VEC0_SWEEP', '1') != '0'
-# the query-term sweep (bins_vec0_..._ib<I>_mt<N>: -maxTerms N, run_bins_*.slurm add_maxterms_sweep) is an ablation, not
-# more PILLAR-Bin configs: skipped unless INCLUDE_MAXTERMS=1 (query_terms_table.py turns it on for itself)
-INCLUDE_MAXTERMS = os.environ.get('INCLUDE_MAXTERMS', '0') == '1'
-# the -text mode PILLAR-Bin runs (bins_text_*: compressed doc text in one DB, client BM25 re-rank, loaded as vec=2):
-# False skips them in load_results.py, True loads them as more 'bins' configs
-INCLUDE_TEXT_BINS = False
 # Methods left out of every client-storage comparison: their client_storage_mb is set to NaN at load time (the reported
 # value stays in client_storage_mb_reported), so any plot or table with client storage on an axis skips them and every
 # other metric keeps them. Tiptoe (centroids only: 0.001-17 MB; it downloads a 35-42 MB token per query instead) and
@@ -146,18 +85,16 @@ MAX_CLIENT_FRACTION = float(os.environ.get('MAX_CLIENT_FRACTION', 1.0))
 # The filter used to keep every run of a method on a dataset when it would drop all of them. Off (strict) by default:
 # a run at or above the embedding DB size is never loaded. KEEP_IF_ALL_DROPPED=1 brings the old safety net back.
 KEEP_IF_ALL_DROPPED = os.environ.get('KEEP_IF_ALL_DROPPED', '0') == '1'
-# Size (MB = 2^20 bytes, like DBSizeInBytesMB / ClientStorageMB) of ../datasets/<d>/<d>_corpus_embed_f32.npy on hopper,
-# checked 2026-11-10: docs x 192 dims x float32 (the PCA'd e5 embeddings), + the .npy header.
+# Size (MB = 2^20 bytes, like DBSizeInBytesMB / ClientStorageMB) of <dataset>_corpus_embed_f32.npy
+# (docs x 192 dims x float32 + .npy header).
 EMBED_DB_MB = {
     'scifact': 3.8,
     'msmarco': 6475.9,
     'nq': 1964.0,
     'fever': 3967.2,
-    'dbpedia-entity': 3395.5,
     'msmarco-v2-25m': 18310.5,
     'msmarco-v2-50m': 36621.1,
     'msmarco-v2': 101341.0,
-    'trec-covid': 125.5,
 }
 # Piano's offline phase (hint refreshes: the client streams each PIR DB again every ~sqrt(n) ln n lookups) is NOT in
 # TotalWANTime / TotalLANTime / TotalByteSent. INCLUDE_PREPROC=1 adds it to wan_time, lan_time and comm_kb at load time
@@ -182,11 +119,9 @@ WRITE_TEXT_FILES = os.environ.get('WRITE_TEXT_FILES', '0') == '1'   # off: only 
                         # tables are printed to the terminal but no .md / .csv is written (best_configs.py,
                         # plot_dataset_costs.py). WRITE_TEXT_FILES=1 python main.py, or set True here
 
-# Inputs of the per-query rebuttal numbers (rebuttal_numbers.py): the datasets folder (corpus.jsonl, qrels/,
-# queries) and the repo's data/ folder (data/<d>_tree/queries.qrels.analyzed.json). Defaults match the local layout
-# next to bins-go; DATASETS_ROOT / TREE_DATA_DIR override.
-DATASETS_ROOT = os.environ.get('DATASETS_ROOT', os.path.normpath(os.path.join(_HERE, '../../../../datasets')))
-TREE_DATA_DIR = os.environ.get('TREE_DATA_DIR', os.path.normpath(os.path.join(_HERE, '../data')))
+# Paths to datasets and tree artifacts; override with DATASETS_ROOT / TREE_DATA_DIR.
+DATASETS_ROOT = os.environ.get('DATASETS_ROOT', os.path.normpath(os.path.join(_REPO_ROOT, '..', 'datasets')))
+TREE_DATA_DIR = os.environ.get('TREE_DATA_DIR', os.path.normpath(os.path.join(_REPO_ROOT, 'data')))
 # The qrels each dataset's MRR / Recall were computed with (main.go GetDatasets, baselines/common.py), relative to
 # DATASETS_ROOT. A dataset not listed uses the generic layout <dataset>/qrels/test.tsv (nq, fever, msmarco-v2, ...).
 QRELS_FILES = {
@@ -235,26 +170,17 @@ BINS_FIXED_BS = {'msmarco': 1000000, 'scifact': 5000}  # bin size when sweeping 
 # ORDER, NAMES, COLOURS (Okabe-Ito)
 # ==========================================
 
-# Extra private baselines asked for by the reviewers (see baselines/README.md). Set to [] to drop them
-# from every plot; methods without runs are skipped anyway, only the bar widths change.
+# Additional private baselines (set to [] to omit from comparison plots).
 EXTRA_BASELINES = ['coeus', 'tiptoe']
 
-# The bins -text mode (bins_text_* folders: compressed doc text + client BM25). Set to [] to leave it out of the
-# method comparisons (keeps the old bar widths); its runs are then not loaded.
-TEXT_BINS = []   # bins_text_* runs load as plain 'bins' runs (vec=2), so no method / colour / legend entry of their own
+METHOD_ORDER = ['bins', 'tree', 'pacmann'] + EXTRA_BASELINES   # order of lines, bars and legend entries
 
-METHOD_ORDER = ['bins'] + TEXT_BINS + ['tree', 'pacmann'] + EXTRA_BASELINES   # order of lines, bars and legend entries
-
-METHOD_LABELS = {'bins': 'PILLAR-Bin', 'bins-text': 'PILLAR-Bin (text)', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN',
+METHOD_LABELS = {'bins': 'PILLAR-Bin', 'tree': 'PILLAR-Tree', 'pacmann': 'PACMANN',
                  'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
-METHOD_COLORS = {'bins': '#009E73', 'bins-text': '#000000', 'tree': '#E69F00', 'pacmann': '#0072B2',
+METHOD_COLORS = {'bins': '#009E73', 'tree': '#E69F00', 'pacmann': '#0072B2',
                  'coeus': '#111111', 'tiptoe': '#CC79A7'}
-# Okabe-Ito has 8 colours, so the baselines reuse ones from elsewhere that never
-# share a figure with a method comparison: Coeus = VEC_COLORS[0] (bins-only
-# plots), Tiptoe = DATASET_COLORS['msmarco']. Sky blue (#56B4E9) is left out
-# because it is too close to PACMANN's blue, yellow because it vanishes on white
-METHOD_MARKERS = {'bins': 's', 'bins-text': 'P', 'tree': '^', 'pacmann': 'o', 'coeus': 'v', 'tiptoe': 'D'}
-METHOD_HATCHES = {'bins': '///', 'bins-text': '++', 'tree': 'xxx', 'pacmann': '',
+METHOD_MARKERS = {'bins': 's', 'tree': '^', 'pacmann': 'o', 'coeus': 'v', 'tiptoe': 'D'}
+METHOD_HATCHES = {'bins': '///', 'tree': 'xxx', 'pacmann': '',
                   'coeus': '\\\\', 'tiptoe': '...'}   # greyscale-safe second channel
 
 # Methods whose 'mrr' is read from MRRPreReRank instead of MRR: the local
@@ -263,10 +189,10 @@ METHOD_HATCHES = {'bins': '///', 'bins-text': '++', 'tree': 'xxx', 'pacmann': ''
 # reranked number is still loaded as 'mrr_reranked' (see load_results.py)
 MRR_FROM_PRE_RERANK = {'coeus', 'tiptoe'}
 
-# the six datasets of the rebuttal / camera-ready figures (rebuttal_final.py, plot_best_mrr.py, the cost grids)
-REBUTTAL_DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m']
-# every dataset run_me.sh / check_runs.sh cover (the rebuttal tables use these)
-ALL_DATASETS = ['scifact', 'msmarco', 'nq', 'fever', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']   # dbpedia-entity dropped 2026-12-16
+# Primary datasets for multi-dataset figures.
+PAPER_DATASETS = ['msmarco', 'scifact', 'fever', 'nq', 'msmarco-v2-25m', 'msmarco-v2-50m']
+# All supported datasets.
+ALL_DATASETS = ['scifact', 'msmarco', 'nq', 'fever', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
 NEW_DATASETS = ['nq', 'fever', 'msmarco-v2-25m', 'msmarco-v2-50m', 'msmarco-v2']
 # Named groups for DATASETS below
 DATASET_GROUPS = {'paper': ['msmarco', 'scifact'], 'new': NEW_DATASETS, 'all': ALL_DATASETS,
@@ -281,23 +207,16 @@ def _parse_datasets(text):
     return list(dict.fromkeys(out))
 
 
-# The datasets every plot loops over (one figure per dataset, or one column per dataset in the client storage
-# figure), and the ones best_configs.py prints. Pick them without editing anything:
-#   DATASETS=paper python main.py            MS MARCO + SciFact only (the old default)
-#   DATASETS=new python main.py              nq, fever and the three MS MARCO v2 sizes
-#   DATASETS=nq,msmarco-v2-25m python main.py
-#   DATASETS=all python main.py              (groups: paper, new, v2, all; mix them with names)
-# DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
-DATASETS = _parse_datasets(os.environ.get('DATASETS', 'scifact,msmarco'))
+# Datasets looped over by plots and best_configs.py (override with DATASETS=paper|new|v2|all or comma list).
+DATASETS = _parse_datasets(os.environ.get('DATASETS', 'all'))
 
 DATASET_LABELS = {'msmarco': 'MS MARCO', 'scifact': 'SciFact', 'nq': 'NQ', 'fever': 'FEVER',
-                  'dbpedia-entity': 'DBPedia', 'msmarco-v2-25m': 'MS MARCO v2 (25M)',
+                  'msmarco-v2-25m': 'MS MARCO v2 (25M)',
                   'msmarco-v2-50m': 'MS MARCO v2 (50M)', 'msmarco-v2': 'MS MARCO v2'}
 DATASET_COLORS = {'msmarco': '#CC79A7', 'scifact': '#F0E442', 'nq': '#56B4E9', 'fever': '#999999',
-                  'msmarco-v2-25m': '#882255', 'msmarco-v2-50m': '#AA4499', 'msmarco-v2': '#332288',
-                  'dbpedia-entity': '#44AA99'}   # kept distinct from the method colours
+                  'msmarco-v2-25m': '#882255', 'msmarco-v2-50m': '#AA4499', 'msmarco-v2': '#332288'}
 DATASET_MARKERS = {'msmarco': 'o', 'scifact': 's', 'nq': 'D', 'fever': 'v', 'msmarco-v2-25m': 'P',
-                   'msmarco-v2-50m': 'X', 'msmarco-v2': '*', 'dbpedia-entity': 'h'}
+                   'msmarco-v2-50m': 'X', 'msmarco-v2': '*'}
 
 BASELINE_LINESTYLE = ':'   # dotted reference lines (e.g. PACMANN DB size)
 
@@ -407,7 +326,7 @@ def add_arrow(text, key, axis):
 # SIZES AND FONTS
 # ==========================================
 
-FIG_SIZE = (1.5, 0.7)   # (width, height) in inches, two of these fit side by side in ICLR's 5.5in
+FIG_SIZE = (1.5, 0.7)   # (width, height) in inches, sized for two-column paper figures
 
 FONT_SIZE = 8          # axis labels and titles
 TICK_SIZE = 8          # tick labels
@@ -422,8 +341,8 @@ LEGEND_STYLE = dict(frameon=False, fontsize=LEGEND_SIZE, handlelength=1.0,
 
 # The method legend (pu.method_legend), used by every plot with a line or bar
 # per method: under the figure, one line per row, each line centred
-METHOD_LEGEND_ROWS = [['bins'] + TEXT_BINS + ['tree'], ['pacmann'] + EXTRA_BASELINES]
-METHOD_LEGEND_LABELS = {'bins': 'PILLAR-Bin (Ours)', 'bins-text': 'PILLAR-Bin text (Ours)', 'tree': 'PILLAR-Tree (Ours)',
+METHOD_LEGEND_ROWS = [['bins', 'tree'], ['pacmann'] + EXTRA_BASELINES]
+METHOD_LEGEND_LABELS = {'bins': 'PILLAR-Bin (Ours)', 'tree': 'PILLAR-Tree (Ours)',
                         'pacmann': 'PACMANN', 'tiptoe': 'Tiptoe', 'coeus': 'Coeus'}
 METHOD_LEGEND_STYLE = dict(fontsize=15, columnspacing=0.25,   # columnspacing in font-size units
                            borderpad=0, borderaxespad=0)      # no padding, so the lines sit close

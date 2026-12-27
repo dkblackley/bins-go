@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+
+	"pillar/globals"
 )
 
 func TestDecodeEmbedValue(t *testing.T) {
@@ -34,7 +36,7 @@ func TestInt8CosineMatchesFloat(t *testing.T) {
 	for i, v := range doc {
 		quant[i] = decodeEmbedValue([]byte{byte(int8(math.Round(float64(v / 0.8 * 127))))}, 1)
 	}
-	if d := math.Abs(float64(CosineSimilarity(q, doc) - CosineSimilarity(q, quant))); d > 0.01 {
+	if d := math.Abs(float64(globals.CosineSimilarity(q, doc) - globals.CosineSimilarity(q, quant))); d > 0.01 {
 		t.Fatalf("int8 cosine off by %v", d)
 	}
 }

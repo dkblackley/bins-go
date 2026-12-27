@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	pianopir "github.com/dkblackley/bins-go/pir-old"
+	"pillar/pianopir"
 )
 
 // Stage2Precomputed stores (term,leaf block) -> B/s sub-block score vectors.
@@ -18,24 +18,12 @@ type Stage2Precomputed struct {
 	R           int
 	Scale       float64
 	DataMmap    []byte
-	DataUint64  []uint64 // Deprecated compact representation; nil in Cuckoo mode.
 	dataFile    *os.File
 	LookupTable map[int]map[int]int
 	Vocab       map[string]int
 	Table       *CuckooTable
 	pir         *pianopir.SimpleBatchPianoPIR
 	mu          sync.RWMutex
-}
-
-func NewStage2Precomputed(dataBinPath, idmapBinPath, vocabPath string, B, s int, scale float64) (*Stage2Precomputed, error) {
-	return NewStage2PrecomputedWithPIR(dataBinPath, idmapBinPath, vocabPath, B, s, scale, false, 128)
-}
-
-func NewStage2PrecomputedWithPIR(dataBinPath, idmapBinPath, vocabPath string, B, s int, scale float64, enablePIR bool, batchSize uint64) (*Stage2Precomputed, error) {
-	return NewStage2PrecomputedWithCuckoo(
-		dataBinPath, idmapBinPath, vocabPath, B, s, scale,
-		enablePIR, batchSize, DefaultCuckooBuildConfig(),
-	)
 }
 
 func NewStage2PrecomputedWithCuckoo(
@@ -146,7 +134,7 @@ func NewStage2PrecomputedWithCuckoo(
 		return nil, err
 	}
 
-	pre.pir = pianopir.NewSimpleBatchPianoPIR(
+	pre.pir = pianopir.NewFlatBatchPianoPIR(
 		pre.Table.SlotCount,
 		pre.Table.EntryWords*8,
 		batchSize,
@@ -154,7 +142,6 @@ func NewStage2PrecomputedWithCuckoo(
 		20,
 	)
 	pre.pir.SetThreadNum(PIRThreads)
-	pre.pir.SetConstantWork(PIRConstantWork)
 	fmt.Printf("Stage2 Cuckoo PIR: DBSize=%d, EntrySize=%d bytes, BatchSize=%d\n",
 		pre.Table.SlotCount, pre.Table.EntryWords*8, batchSize)
 	pre.pir.Preprocessing()
@@ -229,12 +216,6 @@ func (pre *Stage2Precomputed) sumBoundsDirectUnlocked(terms []string, leafNodes 
 	return acc
 }
 
-func (pre *Stage2Precomputed) SumBoundsForTerms(terms []string, leafNodes []int) map[int][]int {
-	pre.mu.RLock()
-	defer pre.mu.RUnlock()
-	return pre.sumBoundsDirectUnlocked(terms, leafNodes)
-}
-
 // SumBoundsForTermsWithPIR issues exactly Hashes (2 or 3) physical PIR queries for every
 // padded (term,leaf) key, validates returned keys, and sums only matching rows.
 func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes []int) map[int][]int {
@@ -265,7 +246,7 @@ func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes
 		for _, termKey := range termKeys {
 			key := packedCuckooKey(termKey, uint32(leaf))
 			keys = append(keys, key)
-			if PIRConstantWork && termKey&0x80000000 != 0 {
+			if termKey&0x80000000 != 0 {
 				for h := 0; h < hashes; h++ {
 					rowIndices = append(rowIndices, pianopir.DummyRow)
 				}
@@ -310,12 +291,11 @@ func (pre *Stage2Precomputed) SumBoundsForTermsWithPIR(terms []string, leafNodes
 	return acc
 }
 
-// QueryPIR exposes physical Cuckoo slot reads for diagnostics.
-func (pre *Stage2Precomputed) QueryPIR(rowIndices []uint64) ([][]uint64, error) {
+func (pre *Stage2Precomputed) LookupStats() (requested, dropped uint64) {
 	if pre.pir == nil {
-		return nil, fmt.Errorf("PIR not initialized")
+		return 0, 0
 	}
-	return pre.pir.Query(rowIndices)
+	return pre.pir.RequestedLookups(), pre.pir.DroppedLookups()
 }
 
 func (pre *Stage2Precomputed) GetMetrics() map[string]float64 {

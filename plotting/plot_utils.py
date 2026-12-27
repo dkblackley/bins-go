@@ -336,9 +336,8 @@ def save_figure(fig, name):
 
 
 # ======================================================================
-# REBUTTAL HELPERS: per-query lists, qrels, the Tiptoe+Coeus hybrid, baseline loading, bootstrap, storage matching.
-# Moved here verbatim from the deleted rebuttal_hybrid.py / rebuttal_numbers.py / fixed_storage.py, because
-# working_rebuttal.py (and through it plot_rebuttal_bars.py, plot_fixed_fraction.py, mrr_sweep.py) still use them.
+# Shared helpers: per-query lists, qrels, Tiptoe+Coeus merging, baseline loading, bootstrap,
+# fixed-score matching, layout constants, and tick formatters.
 # ======================================================================
 
 import json
@@ -361,7 +360,7 @@ def qrels(dataset):
     """qid -> set of relevant doc ids (score > 0), the file baselines/common.py uses."""
     if dataset not in _QRELS:
         name = 'qrels.dev.tsv' if dataset == 'msmarco' else 'test.tsv'
-        # g.DATASETS_ROOT, then a datasets/ folder next to the results folders (hopper: /scratch/dblackle/datasets)
+        # g.DATASETS_ROOT, then a datasets/ folder next to the results folders
         roots = [g.DATASETS_ROOT]
         for rd in g.RESULTS_DIRS + g.SIMULATED_RESULTS_DIRS:
             roots += [os.path.dirname(os.path.abspath(rd)), os.path.join(os.path.dirname(os.path.abspath(rd)), 'datasets')]
@@ -486,11 +485,7 @@ def add_tiptoe_token(nd):
 
 
 def add_baselines(nd):
-    """Tiptoe / Coeus runs that load_results() didn't find (ONLY_SIMULATED reads results_simulated plus
-    g.EXTRA_RESULTS_DIRS only, and on hopper the latter don't exist) are read from g.RESULTS_DIRS, where the
-    baseline scripts write them. They are simulated runs (simulate_tiptoe.py, run_coeus.py) and marked so.
-    Nothing else is taken from there: PILLAR-Bin / Tree stay exactly what load_results() gave (simulated only
-    under ONLY_SIMULATED)."""
+    """Load Tiptoe / Coeus runs from g.RESULTS_DIRS if they were not already present in nested_data."""
     import load_results
     dirs = [d for d in g.RESULTS_DIRS if os.path.isdir(d)]
     missing = [m for m in BASE if not any(r['k'] == g.K_MAIN for rs in nd.get(m, {}).values() for r in rs)]
@@ -569,17 +564,221 @@ def make_analyzer():
         return (lambda text: [st(w) for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _STOP]), note
 
 
-# fixed client storage (was fixed_storage.py): a run matches S GB when |storage - S| <= tol ('window') or
-# storage <= S ('budget'); STORAGE_PICKS = what "best" means among the matches
-def _wan_rkey(r):
-    import frozen_values as fv   # lazy: frozen_values imports this module
-    return fv.rkey(r['wan_time'])
+# ----------------------------------------------------------------------
+# Fixed-score matching & formatting helpers
+# ----------------------------------------------------------------------
+
+DP = 2
+TOL = 0.005
+TOL_FALLBACK = 0.01
+MIN_MRR = 0.01
+MB_PER_GB = 1024
+DOC_COUNTS_FALLBACK = {
+    'msmarco': 8_841_823, 'msmarco-v2-25m': 25_000_000, 'msmarco-v2-50m': 50_000_000,
+    'msmarco-v2': 138_364_198, 'scifact': 5_183, 'nq': 2_681_468, 'fever': 5_416_568,
+}
+BASELINES_JSON = [
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'baselines.json'),
+    os.path.join(g.DATASETS_ROOT, 'baselines.json'),
+]
 
 
+def rkey(x, dp=DP):
+    """x rounded down to dp decimals as an integer (scaled by 10^dp)."""
+    return int(math.floor(x * 10 ** dp + 1e-9))
+
+
+def matches(x, t, tol=None, dp=DP):
+    """True when |x - t| <= tol (default TOL)."""
+    tol = TOL if tol is None else tol
+    return abs(x - t) <= tol + 1e-9
+
+
+def fallback_for(tol):
+    """Fallback window for a primary tolerance (None if tol >= TOL_FALLBACK)."""
+    return TOL_FALLBACK if TOL_FALLBACK and TOL_FALLBACK > (TOL if tol is None else tol) else None
+
+
+def matching(runs, t, key='mrr', tol=None, fallback='auto', dp=DP):
+    """(runs matching t, window used); falls back to TOL_FALLBACK when the primary window is empty."""
+    tol = TOL if tol is None else tol
+    fallback = fallback_for(tol) if fallback == 'auto' else fallback
+    for w in [tol] + ([fallback] if fallback else []):
+        at = [r for r in runs if is_number(r.get(key)) and matches(r[key], t, w, dp)]
+        if at:
+            return at, w
+    return [], None
+
+
+def r2(x, dp=DP):
+    """x rounded down to dp decimals, formatted as text."""
+    return 'n/a' if x is None else f'{rkey(x, dp) / 10 ** dp:.{dp}f}'
+
+
+def f_s(v):
+    if not is_number(v):
+        return 'n/a'
+    return f'{v:.3f}' if 0 < abs(v) < 0.01 else f'{v:.2f}'
+
+
+def md(headers, rows):
+    return ['| ' + ' | '.join(headers) + ' |', '|' + '---|' * len(headers)] + \
+           ['| ' + ' | '.join(str(c) for c in r) for r in rows]
+
+
+class Runs:
+    """runs[method][dataset] at k=g.K_MAIN with usable MRR@10 and WAN."""
+
+    def __init__(self, nd):
+        self.nd = nd
+        self.by = defaultdict(dict)
+        for m, by_d in nd.items():
+            for d, rs in by_d.items():
+                self.by[m][d] = [r for r in rs if r['k'] == g.K_MAIN and is_number(r.get('mrr'))
+                                 and is_number(r.get('wan_time')) and rkey(r['mrr']) >= rkey(MIN_MRR)]
+
+    def get(self, m, d):
+        return self.by.get(m, {}).get(d, [])
+
+
+def runs_from(nested_data, tiptoe_token=True):
+    """Runs over a copy of nested_data with Tiptoe/Coeus loaded and Tiptoe token times/storage restored."""
+    nd = {m: {d: [dict(r) for r in rs] for d, rs in by_d.items()} for m, by_d in nested_data.items()}
+    add_baselines(nd)
+    if tiptoe_token:
+        add_tiptoe_token(nd)
+    for by_d in nd.values():
+        for rs in by_d.values():
+            for r in rs:
+                if not is_number(r.get('client_storage_mb')) and is_number(r.get('client_storage_mb_reported')):
+                    r['client_storage_mb'] = r['client_storage_mb_reported']
+    return Runs(nd)
+
+
+_NONPRIVATE = {}
+
+
+def nonprivate(d):
+    """baselines.py output for d from combined baselines.json or per-dataset <d>_k10.json."""
+    if not _NONPRIVATE:
+        for p in BASELINES_JSON:
+            if os.path.exists(p):
+                _NONPRIVATE.update(json.load(open(p)))
+                _NONPRIVATE['_path'] = p
+                break
+        else:
+            _NONPRIVATE['_path'] = None
+    if d in _NONPRIVATE:
+        return _NONPRIVATE[d]
+    js, _ = baselines_json(d)
+    if not js:
+        return None
+    ren = {'bm25': 'BM25', 'dense': 'Dense', 'hybrid': 'Hybrid', 'hybrid_rrf': 'HybridRRF'}
+    return {ren.get(k, k): v for k, v in js.items()}
+
+
+def doc_count(d):
+    js = nonprivate(d)
+    if js and js.get('NumDocs'):
+        return js['NumDocs'], 'baselines.json'
+    return DOC_COUNTS_FALLBACK.get(d), 'fallback'
+
+
+# ----------------------------------------------------------------------
+# Shared grid layout constants & tick helpers
+# ----------------------------------------------------------------------
+
+PANEL_SIZE = (0.85 * g.FIG_SIZE[0], 1.0 * g.FIG_SIZE[1])
+PANEL_GAP = 0.0
+ROW_GAP = -0.2
+N_TICKS = 4
+TICK_SIG = 2
+TICK_SIZE = 9
+X_LABEL_SIZE = g.FONT_SIZE + 1
+Y_LABEL_SIZE = g.FONT_SIZE + 1
+Y_LABEL_X = -0.3
+Y_LABEL_Y = 0.4
+LABEL_PAD = 0
+TITLE_SIZE = 14
+SUPTITLE_SIZE = 18
+LEGEND_STYLE = dict(handlelength=0.6, fontsize=13)
+SHOW_ARROWS = True
+
+UNITS = {
+    'bytes':   {'B': 1, 'KB': 1024, 'MB': 1024 ** 2, 'GB': 1024 ** 3, 'TB': 1024 ** 4},
+    'seconds': {'ns': 1e-9, 'µs': 1e-6, 'ms': 1e-3, 's': 1, 'm': 60, 'h': 3600, 'd': 86400},
+}
+
+
+def short(value):
+    """`value` formatted to TICK_SIG significant figures."""
+    return f'{float(f"%.{TICK_SIG}g" % value):g}'
+
+
+def unit_tick(value, kind, base):
+    """Tick label carrying its own unit, with `value` stored in `base`."""
+    table = UNITS[kind]
+    size = table[base]
+    if not value:
+        return '0'
+    name, scale = next(iter(table.items()))
+    for candidate, candidate_size in table.items():
+        if abs(value) * size >= candidate_size:
+            name, scale = candidate, candidate_size
+    return f'{short(value * size / scale)}{name}'
+
+
+def round_sig(value, up=False):
+    """`value` rounded to TICK_SIG significant figures (away from zero when `up`)."""
+    if not value:
+        return 0.0
+    exponent = math.floor(math.log10(abs(value))) - (TICK_SIG - 1)
+    step = 10.0 ** exponent
+    rounder = (math.ceil if value > 0 else math.floor) if up else round
+    return rounder(value / step) * step
+
+
+def nice_step(size):
+    if size <= 0:
+        return 1.0
+    power = 10.0 ** math.floor(math.log10(size))
+    for multiple in (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
+        if size <= multiple * power * 1.000001:
+            return multiple * power
+    return 10 * power
+
+
+def even_ticks(lo, hi, log, fixed_lim, n=None):
+    """Return (ticks, (lo, hi)) with n evenly spaced ticks whose endpoints lie on the axis limits."""
+    n = max(n or N_TICKS, 2)
+    if fixed_lim or hi <= lo:
+        if log and lo > 0:
+            ratio = (hi / lo) ** (1 / (n - 1))
+            return [lo * ratio ** i for i in range(n)], (lo, hi)
+        step = (hi - lo) / (n - 1) if hi > lo else 1.0
+        return [lo + step * i for i in range(n)], (lo, hi if hi > lo else lo + step * (n - 1))
+
+    if log and lo > 0:
+        lo, hi = round_sig(lo), round_sig(hi, up=True)
+        ratio = (hi / lo) ** (1 / (n - 1))
+        ticks = [lo] + [round_sig(lo * ratio ** i) for i in range(1, n - 1)] + [hi]
+        if len(set(ticks)) < n:
+            ticks = [lo * ratio ** i for i in range(n)]
+        return ticks, (ticks[0], ticks[-1])
+
+    step = nice_step((hi - lo) / (n - 1))
+    start = math.floor(lo / step) * step
+    while start + step * (n - 1) < hi:
+        step = nice_step(step * 1.0001)
+        start = math.floor(lo / step) * step
+    ticks = [start + step * i for i in range(n)]
+    return ticks, (ticks[0], ticks[-1])
+
+
+# fixed client storage matching: |storage - S| <= tol ('window') or storage <= S ('budget')
 STORAGE_PICKS = {
     'mrr': ('Best MRR@10', lambda r: (-r['mrr'], -r['recall'], r['wan_time'])),
-    # WAN compared rounded down to 2 dp, so runs at the same WAN (e.g. 0.05 s) go to the highest MRR@10
-    'wan': ('Lowest WAN', lambda r: (_wan_rkey(r), -r['mrr'], -r['recall'], r['wan_time'])),
+    'wan': ('Lowest WAN', lambda r: (rkey(r['wan_time']), -r['mrr'], -r['recall'], r['wan_time'])),
 }
 
 

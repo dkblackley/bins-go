@@ -53,7 +53,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter
 
 import numpy as np
 
@@ -84,8 +83,6 @@ S1_GALOIS_BYTES = S1_GALOIS_STEPS * S1_DATA_PRIMES * (S1_N * 3 * 60 // 8 + 64)
 S1_SK_BYTES = S1_N * 3 * 8                                       # secret key (all 3 primes)
 # step1/client/split.cpp decodes every slot of a response into 3 scores (bit_masks 0x7FFF, 0x3FFF8000, 0x1FFFC0000000:
 # 15 bits each out of PLAIN_BIT 46), so one response ciphertext carries 3*8192 document scores (paper: ceil(N/3) rows).
-# Before 2026-12-01 R was ceil(N/8192), 3x too many. Results from then have no CoeusPacking key, and
-# plotting/load_results.py (fix_coeus_packing) corrects their bytes when loading; it leaves CoeusPacking=3 runs alone.
 S1_SCORES_PER_SLOT = 3
 # step 2 (step2/common/globals.h + pir.cpp): SealPIR over SEAL 3.2, N=2048, logt=15, d=2, one 60-bit prime,
 # 1.5k cuckoo buckets, every ciphertext serialised to CIPHER_SIZE bytes.
@@ -143,9 +140,9 @@ def token_cache_prefix(cache_dir, name, tok_name):
 
 def load_or_build_tokens(corpus_path, tokenize, prefix, require=False):
     """The tokenised corpus, cached at <prefix>.tokens.bin / .vocab.json / .stats.npz: it depends only on the corpus
-    and the tokenizer, not on F, tf or k, so every Coeus config of a dataset shares one tokenisation (the slow part:
-    hours on msmarco-v2). Built under a lock by whoever gets there first (normally the coeus_prep job, run_coeus.slurm
-    COEUS_STAGE=prep); the files appear atomically. Returns (tok_path, vocab, df, lens)."""
+    and the tokenizer, not on F, tf or k, so every Coeus config of a dataset shares one tokenisation (the slow part on
+    msmarco-v2). Built under a lock by whoever gets there first; the files appear atomically.
+    Returns (tok_path, vocab, df, lens)."""
     import fcntl
     tok, voc, st = prefix + ".tokens.bin", prefix + ".vocab.json", prefix + ".stats.npz"
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
@@ -153,8 +150,7 @@ def load_or_build_tokens(corpus_path, tokenize, prefix, require=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not (os.path.exists(tok) and os.path.exists(voc) and os.path.exists(st)):
             if require:
-                raise SystemExit(f"ERROR: no tokenised corpus at {prefix}.*: the coeus prep job (run_coeus.slurm "
-                                 "COEUS_STAGE=prep) hasn't run. Submit Coeus through datasets/run_all.sh STAGES=coeus.")
+                raise SystemExit(f"ERROR: no tokenised corpus at {prefix}.*; build it first with --tokenize-only.")
             print(f"tokenising the corpus into the cache {prefix}.*", flush=True)
             tmp = f"{tok}.tmp{os.getpid()}"
             try:
@@ -334,10 +330,10 @@ def opt2_direct(binary, cache, r, c):
 
 
 # opt2's cost is ~20 s per query ciphertext (C: the rotations, shared by every row block) plus ~1 s per row block
-# (R*C: the plaintext products). Real datasets have R = 300-1100, so the per-block slope must be measured over a range
-# of R, not from R = 1 vs 2 (the first grid, before 2026-12-01). R = 16 needs 16 GiB of NTT plaintexts.
+# (R*C: the plaintext products). Real datasets have R = 300-1100, so measure the per-block slope over a range of R.
+# R = 16 needs 16 GiB of NTT plaintexts.
 OPT2_GRID = ((1, 1), (2, 1), (4, 1), (8, 1), (16, 1), (1, 2), (4, 2), (8, 2))
-COEUS_TIMING_VERSION = 3   # in metadata; run_coeus.slurm redoes timed results of an older version (3: packed R)
+COEUS_TIMING_VERSION = 3   # stored in metadata (3: packed R)
 
 
 def calibrate_opt2(binary, cache, grid=OPT2_GRID, reps=1):
@@ -404,13 +400,13 @@ def main():
                     help="dir to cache the tokenised corpus in (shared by every F/tf/k of a dataset; empty = a "
                          "temporary file per run, as before)")
     ap.add_argument("--tokenize-only", action="store_true",
-                    help="build the --token-cache for this dataset and exit (run_coeus.slurm COEUS_STAGE=prep)")
+                    help="build the --token-cache for this dataset and exit")
     ap.add_argument("--require-token-cache", action="store_true",
-                    help="fail instead of tokenising if --token-cache has no tokenised corpus (run_coeus.slurm)")
+                    help="fail instead of tokenising if --token-cache has no tokenised corpus")
     ap.add_argument("--opt2-bin", default="", help="Coeus_artifact/matmult/bin/opt2, to measure server time")
     ap.add_argument("--opt2-cache", default="", help="JSON cache for the opt2 calibration (default next to the binary)")
     ap.add_argument("--opt2-calibrate-only", action="store_true",
-                    help="run the opt2 calibration into --opt2-cache and exit (run_coeus.slurm's prep stage, COEUS_TIMING=1)")
+                    help="run the opt2 calibration into --opt2-cache and exit")
     ap.add_argument("--opt2-direct-max-gb", type=float, default=48,
                     help="run opt2 at the real (R, C) when the encoded matrix is at most this big, instead of fitting")
     ap.add_argument("--parallelism", type=int, default=1,

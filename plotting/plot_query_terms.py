@@ -5,7 +5,7 @@ dataset, evenly spaced y ticks):
 
     figures/query_terms.pdf
 
-The runs come from query_terms() below (copied from the deleted rebuttal_final.py): per dataset the (b, r, s, L, c) family swept over the most q* values,
+The runs come from query_terms() below: per dataset the (b, r, s, L, c) family swept over the most q* values,
 everything but q* fixed. Every point drawn is printed.
 
     python plot_query_terms.py
@@ -17,12 +17,12 @@ from matplotlib.lines import Line2D
 
 import globals as g
 import load_results
-import plot_pareto_grid as pg
+import plot_utils as pg
 import plot_utils as pu
 
 Y_KEYS = ['mrr']              # one panel each, e.g. ['mrr', 'recall']
 DATASETS = None               # None = every dataset query_terms() keeps (QT_DATASETS with >= QT_MIN_VALUES q* values)
-QT_DATASETS = g.REBUTTAL_DATASETS
+QT_DATASETS = g.PAPER_DATASETS
 QT_METHOD = 'tree'
 QT_MIN_VALUES = 3             # a dataset with fewer q* values than this is left out
 SWAP = [('msmarco', 'nq')]    # pairs of datasets whose places are swapped (legend, draw order, printed columns)
@@ -33,7 +33,7 @@ X_PAD_RIGHT = 0.3             # extra x-axis room after X_MAX, in q* units (no t
 X_TICKS = None                # e.g. [1, 2, 4, 8, 12]; None = every q* that was run inside [X_MIN, X_MAX]
 TITLE = 'Number of Query Terms - Ablation'   # None = no title
 TITLE_SIZE = 12
-N_TICKS = 5                   # y ticks (plot_pareto_grid.even_ticks), the outer two on the ends of the axis
+N_TICKS = 5                   # y ticks (plot_utils.even_ticks), the outer two on the ends of the axis
 Y_FROM_ZERO = True
 MARKER_SIZE = g.MARKER_SIZE
 LABEL_SIZE = 12
@@ -135,4 +135,4 @@ def make_plots(nested_data):
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results(only_grid=False))
+    make_plots(load_results.load_results())

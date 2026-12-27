@@ -8,45 +8,9 @@
 DATA rotInvSRows<>+0x00(SB)/8, $0x080f0205040b0e01
 DATA rotInvSRows<>+0x08(SB)/8, $0x00070a0d0c030609
 GLOBL rotInvSRows<>(SB), (NOPTR+RODATA), $16
-DATA invSRows<>+0x00(SB)/8, $0x0b0e0104070a0d00
-DATA invSRows<>+0x08(SB)/8, $0x0306090c0f020508
-GLOBL invSRows<>(SB), (NOPTR+RODATA), $16
-// func ·encryptAes128(xk *uint32, dst, src *byte)
-TEXT ·encryptAes128(SB),NOSPLIT,$0
-	MOVD	xk+0(FP), R10
-	MOVD	dst+8(FP), R11
-	MOVD	src+16(FP), R12
 
-	VLD1	(R12), [V0.B16]
-
-	VLD1.P	64(R10), [V5.B16, V6.B16, V7.B16, V8.B16]
-	VLD1.P	64(R10), [V9.B16, V10.B16, V11.B16, V12.B16]
-	VLD1.P	48(R10), [V13.B16, V14.B16, V15.B16]
-	AESE	V5.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V6.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V7.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V8.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V9.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V10.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V11.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V12.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V13.B16, V0.B16
-	AESMC	V0.B16, V0.B16
-	AESE	V14.B16, V0.B16
-	VEOR    V0.B16, V15.B16, V0.B16
-	VST1	[V0.B16], (R11)
-	RET
-
-    // func aes128MMO(xk *uint32, dst, src *byte)
-TEXT ·aes128MMO(SB),NOSPLIT,$0
+// func aes128MMO(xk *uint32, dst, src *byte)
+TEXT ·aes128MMO(SB),NOSPLIT,$0-24
 	MOVD	xk+0(FP), R10
 	MOVD	dst+8(FP), R11
 	MOVD	src+16(FP), R12
@@ -84,7 +48,7 @@ TEXT ·aes128MMO(SB),NOSPLIT,$0
 
 // func expandKeyAsm(key *byte, enc *uint32) {
 // Note that round keys are stored in uint128 format, not uint32
-TEXT ·expandKeyAsm(SB),NOSPLIT,$0
+TEXT ·expandKeyAsm(SB),NOSPLIT,$0-16
 	MOVD	key+0(FP), R9
 	MOVD	enc+8(FP), R10
     MOVD    $10,R8
@@ -117,39 +81,3 @@ ks128Loop:
 	BNE	ks128Loop
 ksDone:
 	RET
-
-// func xor16(dst, a, b *byte)
-TEXT ·xor16(SB), NOSPLIT|NOFRAME, $0
-	MOVD	dst+0(FP), R0
-	MOVD	a+8(FP), R1
-	MOVD	b+16(FP), R2
-	LDP.P	16(R1), (R11, R12)
-	LDP.P	16(R2), (R13, R14)
-	EOR	R11, R13, R13
-	EOR	R12, R14, R14
-	STP.P	(R13, R14), 16(R0)
-	RET
-
-// func xorSlices(a, b []uint64, n int)
-TEXT ·xorSlices(SB), $0-48
-    MOVQ a+0(FP), SI   // SI = &a
-    MOVQ b+24(FP), DI  // DI = &b
-    MOVQ n+40(FP), BX  // BX = n
-    SHRQ $3, BX        // BX /= 8 (process 8 elements per iteration)
-    CMPQ BX, $0        // Check if BX is 0
-    JE end             // If so, exit
-
-    XORQ CX, CX        // CX = 0 (loop counter)
-
-loop:
-    MOVOU (SI)(CX*8), X0   // Load 8 elements from a into X0
-    MOVOU (DI)(CX*8), X1   // Load 8 elements from b into X1
-    PXOR X1, X0             // XOR X0 and X1, store result in X0
-    MOVOU X0, (SI)(CX*8)   // Store the result back in a
-
-    ADDQ $8, CX         // Increment loop counter by 8
-    CMPQ CX, BX         // Check if we've processed all elements
-    JNE loop            // If not, continue the loop
-
-end:
-    RET

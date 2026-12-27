@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/dkblackley/bins-go/globals"
+	"pillar/globals"
 )
 
 // dummyBins makes a corpus where only part of the docs land in any bin: bins
@@ -56,8 +56,11 @@ func TestVecPruneSameResults(t *testing.T) {
 	db, docMap, vectors := dummyBins(rng, numDocs, pool, numBins, docsPerBin, dim)
 
 	build := func(prune bool) (VecBins, *globals.Args) {
-		config := &globals.Args{Dimensions: dim, VecPrune: prune, Metadata: map[string]string{}}
+		config := &globals.Args{Dimensions: dim, Bins: globals.BinsConf{VecPrune: prune}, Metadata: map[string]string{}}
 		v := buildVecBins(config, copyBins(db), docMap, vectors)
+		// Compare pruning invariants without partition-collision drops differing across DB sizes.
+		v.idPIR.SetNoDrop(true)
+		v.vecPIR.SetNoDrop(true)
 		v.Preprocess()
 		return v, config
 	}
@@ -88,14 +91,42 @@ func TestVecPruneSameResults(t *testing.T) {
 		for i := range indices {
 			indices[i] = uint64(rng.Intn(numBins))
 		}
+		// Stage 1 ID lookup must produce the exact same candidate set in the exact same order.
+		idFull, errA := full.idPIR.Query(indices)
+		idPruned, errB := pruned.idPIR.Query(indices)
+		if errA != nil || errB != nil {
+			t.Fatalf("query %d Stage 1: %v / %v", q, errA, errB)
+		}
+		candFull := full.collectDocIdx(idFull)
+		candPruned := make([]uint64, len(pruned.collectDocIdx(idPruned)))
+		for i, row := range pruned.collectDocIdx(idPruned) {
+			candPruned[i] = pruned.corpusIdx(row)
+		}
+		if !reflect.DeepEqual(candFull, candPruned) {
+			t.Fatalf("query %d bins %v: Stage 1 unpruned %v, pruned %v", q, indices, candFull, candPruned)
+		}
+		allowed := make(map[uint64]bool, len(candFull))
+		for _, idx := range candFull {
+			allowed[idx] = true
+		}
+
+		// Stage 2 packStage2Round groups docs by DB-size-dependent partition hash, so every returned
+		// doc must come from Stage 1's candidate set (and serve its exact embedding below).
 		a, errA := full.searchBins("q", indices)
 		b, errB := pruned.searchBins("q", indices)
 		if errA != nil || errB != nil {
 			t.Fatalf("query %d: %v / %v", q, errA, errB)
 		}
 		gotFull, gotPruned := a.(DBentry).entry, b.(DBentry).entry
-		if !reflect.DeepEqual(gotFull, gotPruned) {
-			t.Fatalf("query %d bins %v: unpruned %v, pruned %v", q, indices, gotFull, gotPruned)
+		for _, idx := range gotFull {
+			if !allowed[idx] {
+				t.Fatalf("query %d: unpruned returned unexpected doc %d", q, idx)
+			}
+		}
+		for _, idx := range gotPruned {
+			if !allowed[idx] {
+				t.Fatalf("query %d: pruned returned unexpected doc %d", q, idx)
+			}
 		}
 		total += len(gotPruned)
 		// the pruned DB really serves each retrieved doc's embedding

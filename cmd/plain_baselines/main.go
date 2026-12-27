@@ -61,10 +61,6 @@ func datasetPaths(root, name string) paths {
 		return paths{root + "/msmarco/corpus.jsonl", root + "/msmarco/queries.dev.small.jsonl",
 			root + "/msmarco/qrels/qrels.dev.tsv",
 			root + "/msmarco/msmarco_corpus_embed_f32.npy", root + "/msmarco/msmarco_query_embed_f32.npy"}
-	case "trec-covid":
-		return paths{root + "/trec-covid/corpus.jsonl", root + "/trec-covid/queries.jsonl",
-			root + "/trec-covid/qrels/test.tsv",
-			root + "/trec-covid/trec_corpus_embed_f32.npy", root + "/trec-covid/trec_query_embed_f32.npy"}
 	}
 	d := root + "/" + name + "/"
 	return paths{d + "corpus.jsonl", d + "queries.jsonl", d + "qrels/test.tsv",
@@ -904,7 +900,7 @@ func main() {
 	skipDense := flag.Bool("skip-dense", false, "BM25 only (Dense/Hybrid left out)")
 	dumpRanks := flag.String("dump-ranks", "", "also write <dir>/<name>_bm25_gold_rank.tsv: per query the BM25 rank of "+
 		"its first relevant doc (0 = not in the top -depth) and exact dense's Recall@k / RR@k at the first -k "+
-		"(plotting/reviewer_tables.py, Table 6)")
+		"(plotting/tables.py, Table 6)")
 	flag.Parse()
 	log.SetFlags(log.Ltime)
 

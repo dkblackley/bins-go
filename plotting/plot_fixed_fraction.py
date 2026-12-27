@@ -8,7 +8,7 @@ One cost metric (METRIC, e.g. WAN) of every private method at fixed fractions of
 The reference is the same number plot_best_mrr.py draws as its dotted line: baselines.json's REFERENCE entry
 ('Dense' = exact dense), its MRR@10 or Recall@10. At fraction f the target is T = f x reference, and a config counts
 when its raw score is at least T (RULE = 'at_least', the default), or, with RULE = 'match', within T +/- TOL
-(frozen_values.matching; T +/- TOL_FALLBACK only for a method with nothing there). Of those, the one with the best
+(plot_utils.matching; T +/- TOL_FALLBACK only for a method with nothing there). Of those, the one with the best
 METRIC (lowest WAN / storage / ...) is the method's pick; ties go to the higher score. A method with no such config
 is n/a. With 'at_least' a higher fraction can never give a lower METRIC (its configs are a subset of the lower one's).
 
@@ -36,12 +36,10 @@ from matplotlib.text import Text
 from matplotlib.transforms import Bbox
 
 import fixed_sweep
-import frozen_values as fv
 import globals as g
 import load_results
 import plot_dataset_costs as pdc
 import plot_utils as pu
-import working_rebuttal as wr
 
 # ======================================================================
 # CONFIG
@@ -59,8 +57,8 @@ SHOW_TIPTOE = False            # False: Tiptoe left out of the figures, legend a
 SHOW_COEUS = False             # False: Coeus left out the same way
 RULE = 'at_least'             # 'at_least': every config scoring >= T counts (lowest METRIC wins);
                               # 'match': only configs scoring within T +/- TOL (like plot_fixed_mrr.py)
-TOL = fv.TOL                  # RULE = 'match' only: window on the raw score, T +/- TOL ...
-TOL_FALLBACK = fv.TOL_FALLBACK   # ... or, only for a method with nothing there, T +/- this (None = off)
+TOL = pu.TOL                  # RULE = 'match' only: window on the raw score, T +/- TOL ...
+TOL_FALLBACK = pu.TOL_FALLBACK   # ... or, only for a method with nothing there, T +/- this (None = off)
 
 # stats printed for every pick (and the order); missing keys print n/a
 STATS = ['mrr', 'recall', 'wan_time', 'lan_time', 'comm_kb', 'client_storage_mb']
@@ -160,7 +158,7 @@ def methods_shown():
 
 def reference(d, score):
     """the REFERENCE score on d (what plot_best_mrr draws as a dotted line), or None"""
-    v = (wr.nonprivate(d) or {}).get(REFERENCE)
+    v = (pu.nonprivate(d) or {}).get(REFERENCE)
     if not isinstance(v, dict):
         return None
     return v.get(REF_KEY[score], v.get('MRR' if score == 'mrr' else 'Recall'))
@@ -172,7 +170,7 @@ def pick(runs, t, score, metric):
     if RULE == 'at_least':
         cands, w = [r for r in runs if r[score] >= t - 1e-9], '>='
     elif RULE == 'match':
-        cands, w = fv.matching(runs, t, score, tol=TOL, fallback=TOL_FALLBACK)
+        cands, w = pu.matching(runs, t, score, tol=TOL, fallback=TOL_FALLBACK)
         w = f'±{w}'
     else:
         raise ValueError(f"RULE must be 'at_least' or 'match', not {RULE!r}")
@@ -208,11 +206,11 @@ def fmt(key, v):
     if key in ('mrr', 'recall'):
         return f'{v:.4f}'
     if key in ('client_storage_mb', 'db_size_mb'):
-        return f'{v / wr.MB_PER_GB:.2f}'
+        return f'{v / pu.MB_PER_GB:.2f}'
     if key.startswith('comm'):
         return f'{v:,.1f}'
     if key.endswith('_time'):
-        return wr.f_s(v)
+        return pu.f_s(v)
     return f'{v:.4g}'
 
 
@@ -478,7 +476,7 @@ def details(d, res, score, metric):
             else:
                 rows.append([tgt, name] + [fmt(k, p.get(k)) for k in STATS]
                             + [str(len(cands)), w, f"`{p['config']}`"])
-    out += wr.md(head, rows)
+    out += pu.md(head, rows)
     out += ['', f'* = lowest {metric_head(metric)} at that target. Folders:']
     for f, t, picks in res['rows']:
         for m in methods_shown():
@@ -512,8 +510,8 @@ def latex(d, res, score, metric):
 def make_plots(nested_data, score=None, metric=None, datasets=None):
     score, metric = score or SCORE, metric or METRIC
     assert score in SCORE_LABEL, f"score must be 'mrr' or 'recall', not {score!r}"
-    R = wr.runs_from(nested_data)   # own copy: Tiptoe token in WAN, Tiptoe/Coeus storage, k = K_MAIN, MIN_MRR
     datasets = list(datasets or DATASETS)
+    R = pu.runs_from(nested_data)   # own copy: Tiptoe token in WAN, Tiptoe/Coeus storage, k = K_MAIN, MIN_MRR
     results, text = {}, []
     for d in datasets:
         res = compute(R, d, score, metric)
@@ -544,4 +542,4 @@ def make_plots(nested_data, score=None, metric=None, datasets=None):
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results(g.RESULTS_DIR, only_grid=False))   # every run, not only the current grid
+    make_plots(load_results.load_results(g.RESULTS_DIR))

@@ -112,12 +112,18 @@ X_CATEGORICAL = False
 X_TICK_ROTATION = 0
 X_LABEL_EVERY = 2            # only every n-th target gets a tick label (1 = all); the gridlines stay on every target
                              # (datasets in X_TICKS ignore this)
-# Exact x ticks (and gridlines) per dataset, in place of the targets. The axis runs from the first tick to the last
-# (only widened, with a warning, if a point falls outside them). A dataset not listed keeps the target ticks above.
-X_TICKS = {
-    'msmarco': [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30],
-    'fever':   [0.0, 0.15, 0.30, 0.45, 0.60, 0.75],
+# Exact x ticks (and gridlines) per score and dataset, in place of the target ticks above.
+X_TICKS_BY_SCORE = {
+    'mrr': {
+        'msmarco': [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30],
+        'fever':   [0.0, 0.15, 0.30, 0.45, 0.60, 0.75],
+    },
+    'recall': {
+        'msmarco': [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        'fever':   [0.0, 0.15, 0.30, 0.45, 0.60, 0.75, 0.9],
+    },
 }
+
 X_TICK_FMT = '{:.2f}'        # X_TICKS labels (and the target ticks)
 X_TICK_TRIM = True           # drop trailing zeros from those labels: 0.60 -> 0.6, 0.00 -> 0
 X_TICKS_PAD = 0.0            # extra room left of the first tick, in units of STEP (0 = the axis starts on it)
@@ -164,6 +170,7 @@ PER_METHOD_MARKERS = False
 MARKER_SIZE = g.MARKER_SIZE
 WIN_DP = 2
 WIN_TIE_BREAK = 'wan_time'
+WIN_ALONE = True             # True: a method that is the only one to reach T wins it (bold); False: no winner there
 WIN_SIZE = 1.3
 WIN_EDGE = 0.9
 WIN_ALPHA = 1.0
@@ -431,7 +438,7 @@ def x_tick(v):
 # ======================================================================
 
 def decorate_panel(ax, dataset, y_key):
-    ticks = X_TICKS.get(dataset)
+    ticks = X_TICKS_BY_SCORE.get(SCORE, {}).get(dataset)
     labels = [t.get_text() for t in ax.get_xticklabels()]
     if ticks:
         ax.set_xticks(ticks, [x_tick(t) for t in ticks])
@@ -496,4 +503,4 @@ def make_plots(nested_data, score=None, datasets=None, rows=None, name=None):
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results(g.RESULTS_DIR, only_grid=False))   # every run, not only the current grid
+    make_plots(load_results.load_results(g.RESULTS_DIR))

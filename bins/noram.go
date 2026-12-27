@@ -1,8 +1,8 @@
 package bins
 
 import (
-	"github.com/dkblackley/bins-go/diskstore"
-	"github.com/dkblackley/bins-go/pianopir"
+	"pillar/diskstore"
+	"pillar/pianopir"
 )
 
 // rowSink collects the rows of a PIR database. Normally they stay on the heap, exactly as before. With -noram they

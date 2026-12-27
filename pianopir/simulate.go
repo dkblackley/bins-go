@@ -7,69 +7,41 @@ import (
 	"time"
 )
 
-// Simulate turns on simulated PIR. A simulated client never builds its hint
-// tables and a simulated server never XORs DB rows: a lookup returns the row
-// itself, which is exactly what a real Piano query decodes to. Everything the
-// results depend on still runs as in a real run: the batch partitioning and
-// padding, dummy queries, the client's local cache, the per-chunk query budget
-// (so re-preprocessing happens at the same points), the round count and the
-// byte accounting. Only the timings are meaningless, so main.go writes -1 for
-// them. Off by default; set it before building any SimpleBatchPianoPIR.
-//
-// What is exact and what is not:
-//   - the answers, so MRR/Recall before and after the re-rank: identical
-//   - rounds, re-preprocessing points, TotalByteSentPadded, ClientStoragePaddedMB,
-//     CommCostPerBatchKB, DBSizeInBytesMB: identical (they do not depend on the hints)
-//   - TotalByteSent and the LAN/WAN times: each response is charged the longest
-//     row among SetSize rows picked uniformly at random, one per chunk. A real
-//     query's rows come from the PRF (also uniform), so this is the same
-//     distribution, but not the same draw. Real runs are not reproducible either
-//     (the PRF keys are seeded from the clock). For equal-size rows it is exact.
-//   - ClientStorageMB: the expected trimmed hint size (see expectedTrimmedStorage).
-//     For equal-size rows it is exact up to the random replacement picks that
-//     land on padding in a partly padded last chunk (a few entries out of millions).
+// Simulate turns on simulated PIR. A simulated client never builds its hint tables
+// and a simulated server never XORs DB rows: a lookup returns the row itself.
+// Batch partitioning, dropping, dummy queries, local cache, per-chunk query budgets
+// (so re-preprocessing happens at the same points), rounds, and byte accounting all
+// run identically to real PIR. Only server timings are replaced with -1 by main.go.
 var Simulate = false
 
-// simClient is the state a simulated client keeps in place of the hint tables.
 type simClient struct {
 	rng            *rand.Rand
-	trimmedStorage float64 // cached expectedTrimmedStorage, -1 until computed
+	trimmedStorage float64 // cached expectedTrimmedStorage, -1 until computed (jagged DBs)
 }
 
 func newSimClient() *simClient {
 	return &simClient{rng: rand.New(rand.NewSource(time.Now().UnixNano())), trimmedStorage: -1}
 }
 
-// simInitialization is Initialization without the hint tables: a fresh query
-// budget and an empty local cache.
 func (c *PianoPIRClient) simInitialization() {
 	c.FinishedQueryNum = 0
 	c.QueryHistogram = resetUint64s(c.QueryHistogram, c.config.SetSize)
-	c.localCache = make(map[uint64][][]uint64)
+	c.localCache = make(map[uint64][]uint64)
 }
 
-// simQuery follows Query step for step (same cache, same budget checks, same
-// errors) but sends uniformly random offsets and returns the row directly.
 func (c *PianoPIRClient) simQuery(idx uint64, server *PianoPIRServer, realQuery bool) ([]uint64, error) {
 	ret := make([]uint64, c.config.MaxDBEntrySize)
-	offsets := make([]uint32, c.config.SetSize)
-	for i := range offsets {
-		offsets[i] = uint32(c.sim.rng.Uint64() & (c.config.ChunkSize - 1))
-	}
-
 	if !realQuery {
-		server.simPrivateQuery(offsets)
+		c.simCharge(server)
 		return ret, nil
 	}
-
 	if idx >= c.config.DBSize {
 		return ret, fmt.Errorf("idx %v is out of range", idx)
 	}
 	if v, ok := c.localCache[idx]; ok {
-		if ConstantWork() { // still charge a query, as PianoPIRClient.Query sends one
-			server.simPrivateQuery(offsets)
-		}
-		return v[0], nil
+		// Always charge a dummy query on cache hits so repeats remain invisible.
+		c.simCharge(server)
+		return v, nil
 	}
 	if c.FinishedQueryNum >= c.MaxQueryNum {
 		return ret, fmt.Errorf("exceed the maximum number of queries")
@@ -79,18 +51,28 @@ func (c *PianoPIRClient) simQuery(idx uint64, server *PianoPIRServer, realQuery 
 		return ret, fmt.Errorf("too many queries in chunk %v (limit %d)", chunkId, c.maxQueryPerChunk)
 	}
 
-	server.simPrivateQuery(offsets)
-	if idx < uint64(len(server.rawDB)) {
-		copy(ret, server.rawDB[idx])
-	}
+	c.simCharge(server)
+	copy(ret, server.row(idx))
 
-	c.FinishedQueryNum += 1
-	c.QueryHistogram[chunkId] += 1
-	c.localCache[idx] = [][]uint64{ret}
+	c.FinishedQueryNum++
+	c.QueryHistogram[chunkId]++
+	c.localCache[idx] = ret
 	return ret, nil
 }
 
-// simPrivateQuery charges the bytes PrivateQuery would, without XORing.
+func (c *PianoPIRClient) simCharge(server *PianoPIRServer) {
+	if server.config.FixedWidth {
+		server.chargeQuery(int(server.config.SetSize), int(server.config.MaxDBEntrySize))
+		return
+	}
+	offsets := make([]uint32, c.config.SetSize)
+	for i := range offsets {
+		offsets[i] = uint32(c.sim.rng.Uint64() & (c.config.ChunkSize - 1))
+	}
+	server.simPrivateQuery(offsets)
+}
+
+// simPrivateQuery charges the bytes PrivateQuery would for a jagged DB, without XORing.
 func (s *PianoPIRServer) simPrivateQuery(offsets []uint32) {
 	maxLen := 0
 	for i := uint64(0); i < s.config.SetSize; i++ {
@@ -105,23 +87,12 @@ func (s *PianoPIRServer) simPrivateQuery(offsets []uint32) {
 	s.chargeQuery(len(offsets), maxLen)
 }
 
-// expectedTrimmedStorage is the expected value of LocalStorageSizeTrimmed for
-// a client preprocessed over rawDB, computed from the row lengths alone.
-//
-// A primary parity is the XOR of one uniformly random row from every chunk, so
-// its trimmed length is the longest of those rows: with F_c(x) the fraction of
-// chunk c's slots whose trimmed length is <= x,
-//
-//	E[max] = sum over L >= 1 of (1 - prod_c F_c(L-1)).
-//
-// A backup parity of group i is the same over every chunk except i, and a
-// replacement value is one uniformly random row of chunk i. Rows past the end
-// of the partition are padding of length 0, as in Preprocessing.
+// expectedTrimmedStorage computes the expected LocalStorageSizeTrimmed for a client
+// preprocessed over a variable-length DB from the row lengths alone.
 func (c *PianoPIRClient) expectedTrimmedStorage(rawDB [][]uint64) float64 {
 	setSize := int(c.config.SetSize)
 	chunkSize := int(c.config.ChunkSize)
 
-	// sorted trimmed lengths of each chunk, and every distinct length
 	chunks := make([][]int, setSize)
 	distinct := map[int]struct{}{0: {}}
 	for ch := 0; ch < setSize; ch++ {
@@ -143,8 +114,8 @@ func (c *PianoPIRClient) expectedTrimmedStorage(rawDB [][]uint64) float64 {
 
 	primary := 0.0
 	backup := make([]float64, setSize)
-	pos := make([]int, setSize)   // slots of each chunk with length <= current u
-	F := make([]float64, setSize) // pos / chunkSize
+	pos := make([]int, setSize)
+	F := make([]float64, setSize)
 	pre := make([]float64, setSize+1)
 	suf := make([]float64, setSize+1)
 	for k := 1; k < len(u); k++ {

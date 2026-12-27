@@ -11,7 +11,7 @@ func TestShufflePermutationMatches(t *testing.T) {
 	p := NewSimpleBatchPianoPIR(n, 1, 8, 4, raw, 20, 1)
 	phys := ShufflePermutation(n)
 	for physIdx, logical := range phys {
-		if p.permutation[logical] != uint64(physIdx) {
+		if p.permutation[logical] != uint32(physIdx) {
 			t.Fatalf("logical row %d: batch PIR stores it at %d, ShufflePermutation says %d",
 				logical, p.permutation[logical], physIdx)
 		}

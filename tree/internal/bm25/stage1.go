@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	pianopir "github.com/dkblackley/bins-go/pir-old"
+	"pillar/pianopir"
 )
 
 // Stage1LevelDB is one physical Cuckoo/PIR database for one tree expansion
@@ -24,7 +24,6 @@ type Stage1LevelDB struct {
 type Stage1PIRDB struct {
 	R           int
 	DataMmap    []byte
-	DataUint64  []uint64 // Deprecated compact representation; nil in Cuckoo mode.
 	dataFile    *os.File
 	LookupTable map[int]map[int]int
 	Vocab       map[string]int
@@ -32,15 +31,7 @@ type Stage1PIRDB struct {
 	mu          sync.RWMutex
 }
 
-func NewStage1PIRDB(dataBinPath, idmapBinPath, vocabPath string, r int) (*Stage1PIRDB, error) {
-	return NewStage1PIRDBWithPIR(dataBinPath, idmapBinPath, vocabPath, r, false, 128)
-}
-
-func NewStage1PIRDBWithPIR(dataBinPath, idmapBinPath, vocabPath string, r int, enablePIR bool, batchSize uint64) (*Stage1PIRDB, error) {
-	return NewStage1PIRDBWithCuckoo(dataBinPath, idmapBinPath, vocabPath, r, enablePIR, batchSize, DefaultCuckooBuildConfig())
-}
-
-// NewStage1PIRDBWithCuckoo builds or loads the faithful physical Cuckoo tables
+// NewStage1PIRDBWithCuckoo builds or loads the physical Cuckoo tables
 // and initializes one BatchPIR instance per tree level.
 func NewStage1PIRDBWithCuckoo(
 	dataBinPath, idmapBinPath, vocabPath string,
@@ -156,7 +147,7 @@ func NewStage1PIRDBWithCuckoo(
 		// Register the table before preprocessing so Close releases it if PianoPIR
 		// initialization or strict verification fails.
 		db.Levels[level] = levelDB
-		levelDB.pir = pianopir.NewSimpleBatchPianoPIR(
+		levelDB.pir = pianopir.NewFlatBatchPianoPIR(
 			table.SlotCount,
 			table.EntryWords*8,
 			batchSize,
@@ -164,7 +155,6 @@ func NewStage1PIRDBWithCuckoo(
 			20,
 		)
 		levelDB.pir.SetThreadNum(PIRThreads)
-		levelDB.pir.SetConstantWork(PIRConstantWork)
 		fmt.Printf("%s PIR: DBSize=%d, EntrySize=%d bytes, BatchSize=%d\n",
 			name, table.SlotCount, table.EntryWords*8, batchSize)
 		levelDB.pir.Preprocessing()
@@ -292,7 +282,7 @@ func (db *Stage1PIRDB) queryCuckooRows(level int, termKeys []uint32, nodeIDs []i
 		for _, termKey := range termKeys {
 			key := packedCuckooKey(termKey, uint32(nodeID))
 			keys = append(keys, key)
-			if PIRConstantWork && termKey&0x80000000 != 0 {
+			if termKey&0x80000000 != 0 {
 				for h := 0; h < hashes; h++ {
 					rowIndices = append(rowIndices, pianopir.DummyRow)
 				}
@@ -376,62 +366,6 @@ func (db *Stage1PIRDB) SumChildScoresAtLevel(level int, terms []string, nodeIDs 
 	return acc
 }
 
-// GetScoreBatch is retained for diagnostic callers. Production tree traversal
-// uses SumChildScoresAtLevel so padded/OOV terms also issue their probes.
-func (db *Stage1PIRDB) GetScoreBatch(termIDs []int, nodeIDs []int) map[int]map[int][]byte {
-	return db.GetScoreBatchCovered(termIDs, nodeIDs, len(termIDs))
-}
-
-func (db *Stage1PIRDB) GetScoreBatchCovered(termIDs []int, nodeIDs []int, coverTermCount int) map[int]map[int][]byte {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-	if len(nodeIDs) == 0 {
-		return map[int]map[int][]byte{}
-	}
-	if len(db.Levels) == 0 {
-		return db.getScoreDirect(termIDs, nodeIDs)
-	}
-	level, ok := stage1ParentLevel(uint32(nodeIDs[0]), db.R)
-	if !ok {
-		panic("cannot infer Stage1 level")
-	}
-	termKeys := make([]uint32, 0, coverTermCount)
-	for _, termID := range termIDs {
-		key, err := storedTermKey(termID)
-		if err != nil {
-			panic(err)
-		}
-		termKeys = append(termKeys, key)
-	}
-	for len(termKeys) < coverTermCount {
-		termKeys = append(termKeys, 0x80000000|uint32(len(termKeys)+1))
-	}
-	rows := db.queryCuckooRows(level, termKeys, nodeIDs)
-	result := make(map[int]map[int][]byte)
-	for termIndex, termID := range termIDs {
-		result[termID] = make(map[int][]byte)
-		for nodeIndex, nodeID := range nodeIDs {
-			result[termID][nodeID] = rows[nodeIndex*len(termKeys)+termIndex]
-		}
-	}
-	return result
-}
-
-func (db *Stage1PIRDB) getScoreDirect(termIDs []int, nodeIDs []int) map[int]map[int][]byte {
-	result := make(map[int]map[int][]byte)
-	for _, termID := range termIDs {
-		for _, nodeID := range nodeIDs {
-			if rowIndex, ok := db.LookupTable[termID][nodeID]; ok {
-				if result[termID] == nil {
-					result[termID] = make(map[int][]byte)
-				}
-				result[termID][nodeID] = db.readRowDirectByte(rowIndex)
-			}
-		}
-	}
-	return result
-}
-
 func (db *Stage1PIRDB) readRowDirectByte(rowIndex int) []byte {
 	start := rowIndex * db.R
 	end := start + db.R
@@ -441,6 +375,16 @@ func (db *Stage1PIRDB) readRowDirectByte(rowIndex int) []byte {
 		return row
 	}
 	return make([]byte, db.R)
+}
+
+func (db *Stage1PIRDB) LookupStats() (requested, dropped uint64) {
+	for _, levelDB := range db.Levels {
+		if levelDB != nil && levelDB.pir != nil {
+			requested += levelDB.pir.RequestedLookups()
+			dropped += levelDB.pir.DroppedLookups()
+		}
+	}
+	return requested, dropped
 }
 
 // GetMetrics sums every level database into one set of Stage1 metrics.

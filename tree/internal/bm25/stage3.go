@@ -11,7 +11,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	pianopir "github.com/dkblackley/bins-go/pir-old"
+	"pillar/globals"
+	"pillar/pianopir"
 )
 
 var (
@@ -26,15 +27,14 @@ func Stage3SplitQueries() int64 { return stage3SplitQueries.Load() }
 // Similar to step4.py: loads embeddings, computes cosine similarity, reranks
 type Stage3Reranker struct {
 	// Query embeddings: one embedding per query
-	QueryEmbeddings [][]float32    // indexed by query index in order
-	QueryIDMap      map[string]int // query_id -> index in QueryEmbeddings
+	QueryEmbeddings [][]float32 // indexed by query index in order
 
 	// Document embeddings: mmap of dimension D (typically 192 for PCA'd 768)
-	DocEmbeddings [][]float32 // mmap'd to avoid memory overhead
-	docFile       *os.File
-	docEmbedMmap  []byte
-	EmbedDim      int // e.g., 192
-	BytesPerElem  int // 1 int8, 2 float16, 4 float32, 8 float64
+	docFile      *os.File
+	rawMmap      []byte // full mmap base (page-aligned, for unmmap in Close)
+	docEmbedMmap []byte
+	EmbedDim     int // e.g., 192
+	BytesPerElem int // 1 int8, 2 float16, 4 float32, 8 float64
 
 	// Document ID map: maps internal doc index to external doc ID
 	DocIDMap []string
@@ -71,7 +71,6 @@ func NewStage3Reranker(
 	sr := &Stage3Reranker{
 		EmbedDim:     embedDim,
 		BytesPerElem: 0, // will be set from NPY header
-		QueryIDMap:   make(map[string]int),
 		pir:          nil,
 		pirUsable:    false,
 	}
@@ -108,7 +107,7 @@ func NewStage3Reranker(
 		fmt.Printf("WARNING: NPY file has embedding dim=%d, but embedDim parameter=%d. Using NPY value.\n", npyEmbedDim, embedDim)
 	}
 
-	// Point docEmbedMmap to the data portion only (skip header)
+	sr.rawMmap = fullMmap
 	sr.docEmbedMmap = fullMmap[dataStart:]
 	sr.EmbedDim = npyEmbedDim
 	sr.BytesPerElem = bytesPerElem
@@ -209,7 +208,7 @@ func NewStage3Reranker(
 		// whole number of words (always, for float32/float16 rows of an even dim after a standard .npy header), so
 		// nothing is copied to the heap. It used to be copied (convertBytesToUint64) and then padded with append,
 		// which reallocates: up to 2x N x 768 B of heap, ~210 GB for msmarco-v2's 138M docs. A partial last block is
-		// fine: the batch PIR zero-pads its short last partition (pir-old NewSimpleBatchPianoPIR).
+		// fine: the batch PIR zero-pads its short last partition (pianopir NewFlatBatchPianoPIR).
 		dbEntrySizeUint64 := entrySizeBytes / 8
 		expectedLen := int(dbSize * dbEntrySizeUint64)
 		var embedUint64 []uint64
@@ -225,7 +224,7 @@ func NewStage3Reranker(
 			}
 		}
 
-		sr.pir = pianopir.NewSimpleBatchPianoPIR(
+		sr.pir = pianopir.NewFlatBatchPianoPIR(
 			dbSize,
 			entrySizeBytes,
 			batchSize,
@@ -233,7 +232,6 @@ func NewStage3Reranker(
 			20, // FailureProbLog2
 		)
 		sr.pir.SetThreadNum(PIRThreads)
-		sr.pir.SetConstantWork(PIRConstantWork)
 		fmt.Printf("Stage3 PIR (Blocking Mode): initialized with DBSize=%d blocks, EntrySize=%d bytes (8 docs/block), BatchSize=%d\n", dbSize, entrySizeBytes, batchSize)
 		sr.pir.Preprocessing()
 		fmt.Printf("Stage3 PIR: preprocessing complete\n")
@@ -331,22 +329,6 @@ func parseQueryEmbeddings(data []byte, numQueries, embedDim, bytesPerElem int) [
 	return embeddings
 }
 
-// GetDocEmbedding retrieves a document embedding by internal doc index
-// Returns float32 slice of length EmbedDim
-func (sr *Stage3Reranker) GetDocEmbedding(docIdx int) []float32 {
-	sr.mu.RLock()
-	defer sr.mu.RUnlock()
-
-	emb := make([]float32, sr.EmbedDim)
-	for j := 0; j < sr.EmbedDim; j++ {
-		offset := (docIdx*sr.EmbedDim + j) * sr.BytesPerElem
-		if offset+sr.BytesPerElem <= len(sr.docEmbedMmap) {
-			emb[j] = decodeEmbedValue(sr.docEmbedMmap[offset:offset+sr.BytesPerElem], sr.BytesPerElem)
-		}
-	}
-	return emb
-}
-
 // GetDocEmbeddingBatch retrieves a batch of document embeddings using PIR if available
 // docIndices: list of internal document indices
 // Returns map of index -> embedding
@@ -358,9 +340,6 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 
 	// If PIR is not available or disabled, use direct reads
 	if !sr.pirUsable || sr.pir == nil {
-		if len(docIndices) > 0 && docIndices[0] == 7542593 {
-			Debugf("DEBUG: GetDocEmbeddingBatch using DIRECT READ path (pirUsable=%v, pir==nil=%v)\n", sr.pirUsable, sr.pir == nil)
-		}
 		for _, idx := range docIndices {
 			result[idx] = sr.getDocEmbeddingDirect(idx)
 		}
@@ -386,7 +365,7 @@ func (sr *Stage3Reranker) GetDocEmbeddingBatch(docIndices []int) map[int][]float
 	// unique 8-doc blocks matched (or whether 0 sub-blocks matched). Padding uses DummyRow so it never steals
 	// partition slots from real candidate blocks.
 	truncated := false
-	if PIRConstantWork && sr.QueryBlocks > 0 {
+	if sr.QueryBlocks > 0 {
 		if len(queryBlocks) > sr.QueryBlocks {
 			queryBlocks = queryBlocks[:sr.QueryBlocks]
 			truncated = true
@@ -505,70 +484,10 @@ func (sr *Stage3Reranker) getDocEmbeddingDirect(docIdx int) []float32 {
 			emb[j] = decodeEmbedValue(sr.docEmbedMmap[offset:offset+sr.BytesPerElem], sr.BytesPerElem)
 		}
 	}
-	// Debug: Check for specific NaN-producing index
-	if docIdx == 7542593 {
-		Debugf("DEBUG: getDocEmbeddingDirect(idx=%d): first 5 values = [%.6f %.6f %.6f %.6f %.6f]\n",
-			docIdx, emb[0], emb[1], emb[2], emb[3], emb[4])
-		hasNaN := false
-		for _, v := range emb {
-			if math.IsNaN(float64(v)) {
-				hasNaN = true
-				break
-			}
-		}
-		if hasNaN {
-			Debugf("  WARNING: Embedding contains NaN!\n")
-		}
-	}
 	return emb
 }
 
-// CosineSimilarity computes cosine similarity between two embeddings
-func CosineSimilarity(a, b []float32) float32 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-
-	var dotProd, normA, normB float32
-	for i := 0; i < len(a); i++ {
-		dotProd += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
-	}
-
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-
-	return dotProd / (float32(math.Sqrt(float64(normA))) * float32(math.Sqrt(float64(normB))))
-}
-
-// RerankerResults represents reranking output
-type RerankerResults struct {
-	QueryID string
-	DocIDs  []string  // reranked doc IDs
-	Scores  []float32 // cosine similarity scores
-	MRRAt10 float32   // MRR@10 (if gold set provided)
-}
-
-// RerankedResult represents one query's reranking result
-// Rerank sorts hitSubBlocks by dense similarity scores
-// hitSubBlocks: from Round2 (doc ranges with BM25 internal doc IDs)
-// queryIdx: index into QueryEmbeddings
-// goldDocIDs: set of relevant doc IDs for evaluation (optional)
-// luceneIdx: for converting BM25 internal IDs to external IDs
-// Returns: reranked doc IDs with scores
-func (sr *Stage3Reranker) Rerank(
-	hitSubBlocks []HitSubBlock,
-	queryIdx int,
-	goldDocIDs map[string]bool,
-	luceneIdx *LuceneIndex,
-) ([]string, []float32, float32) {
-	docIDs, scores, mrr, _ := sr.RerankWith(hitSubBlocks, queryIdx, goldDocIDs, luceneIdx, nil)
-	return docIDs, scores, mrr
-}
-
-// RerankWith is Rerank with two additions for the tree ablation (-treeVariant):
+// RerankWith supports the tree ablation (-treeVariant):
 //   - scorer: if not nil, a candidate's final score is scorer(its internal doc ID) instead of the cosine similarity
 //     (bm25final). The embeddings are still fetched through the Stage 3 PIR, so the cost is the same as a cosine
 //     re-rank, and a candidate is scored only if its embedding came back, exactly as before.
@@ -617,7 +536,7 @@ func (sr *Stage3Reranker) RerankWith(
 	}
 
 	if len(candidates) == 0 {
-		if PIRConstantWork && sr.pirUsable && sr.pir != nil && sr.QueryBlocks > 0 {
+		if sr.pirUsable && sr.pir != nil && sr.QueryBlocks > 0 {
 			sr.GetDocEmbeddingBatch(nil) // send public-size dummy Stage3 batch so 0-hit queries are invisible
 		}
 		return nil, nil, 0, nil
@@ -682,7 +601,7 @@ func (sr *Stage3Reranker) RerankWith(
 			if scorer != nil {
 				score = float32(scorer(cand.bm25InternalID))
 			} else {
-				score = CosineSimilarity(queryEmb, emb)
+				score = globals.CosineSimilarity(queryEmb, emb)
 			}
 			// Check for NaN
 			if math.IsNaN(float64(score)) {
@@ -777,10 +696,11 @@ func (sr *Stage3Reranker) Close() error {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 
-	if sr.docEmbedMmap != nil {
-		if err := unmmap(sr.docEmbedMmap); err != nil {
+	if sr.rawMmap != nil {
+		if err := unmmap(sr.rawMmap); err != nil {
 			return fmt.Errorf("error unmapping doc embeddings: %v", err)
 		}
+		sr.rawMmap = nil
 		sr.docEmbedMmap = nil
 	}
 
@@ -792,6 +712,13 @@ func (sr *Stage3Reranker) Close() error {
 	}
 
 	return nil
+}
+
+func (sr *Stage3Reranker) LookupStats() (requested, dropped uint64) {
+	if sr.pir == nil {
+		return 0, 0
+	}
+	return sr.pir.RequestedLookups(), sr.pir.DroppedLookups()
 }
 
 func (pre *Stage3Reranker) GetMetrics() map[string]float64 {

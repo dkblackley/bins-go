@@ -52,7 +52,7 @@ except ImportError:            # no tqdm: no bars, same output
 
 
 def bar(it, desc, total=None):
-    """Progress bar on stderr (run_all_simulated.sh shows stderr in the terminal; stdout only goes to the log)."""
+    """Progress bar on stderr."""
     return tqdm(it, desc=desc, total=total, file=sys.stderr, mininterval=1, dynamic_ncols=True)
 
 SUBCLUSTER_DELIM = "-------------------------"   # search/corpus/utils.go
@@ -62,7 +62,6 @@ TIPTOE_MAX_CLUSTERS = 25196                      # search/config/constants.go TO
 DATASET_EMBEDS = {   # anything else uses the generic layout <name>/<name>_corpus_embed_f32.npy
     "msmarco": "msmarco/msmarco_corpus_embed_f32.npy",
     "scifact": "scifact/scifact_corpus_embed_f32.npy",
-    "trec-covid": "trec-covid/trec_corpus_embed_f32.npy",
 }
 
 
@@ -167,7 +166,7 @@ def make_bundles(members, vecs, bundle_size, seed, quiet_fd=True):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", default="../datasets", help="datasets root (same as -dataset in main.go)")
-    ap.add_argument("--name", default="scifact", help="msmarco | scifact | trec-covid | any generic-layout set, e.g. nq, msmarco-v2 (or use --corpus-embed)")
+    ap.add_argument("--name", default="scifact", help="msmarco | scifact | any generic-layout set, e.g. nq, fever, msmarco-v2 (or use --corpus-embed)")
     ap.add_argument("--corpus-embed", default="", help="explicit path to the corpus .npy (overrides --name)")
     ap.add_argument("--out", default="", help="output dir, default <dataset>/tiptoe/<name>_c<C>")
     ap.add_argument("--num-clusters", type=int, default=0, help="number of clusters (overrides --docs-per-cluster)")
@@ -218,8 +217,8 @@ def main():
         cache = os.path.join(args.kmeans_cache, f"{tag}_N{N}_C{C}_seed{args.seed}_ts{args.train_sample}_it20.npz")
     lock = None
     if cache:
-        # Concurrent runs with the same C (slurm array tasks for other ma/bundle values) wait here for the first one's
-        # k-means instead of all computing it. The lock is released when the file closes or the process dies.
+        # Concurrent runs with the same C wait here for the first one's k-means instead of all computing it.
+        # The lock is released when the file closes or the process dies.
         import fcntl
         lock = open(cache + ".lock", "w")
         log(f"waiting for k-means lock {cache}.lock")

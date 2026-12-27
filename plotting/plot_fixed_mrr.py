@@ -5,7 +5,7 @@ WAN latency at fixed MRR@10, swept: x = a fixed MRR@10 value T, y = WAN, one pan
                                      (FIGURE_GROUPS: two datasets side by side per figure)
 
 At each T every config of a method whose MRR@10 matches T is a candidate, and the one with the lowest WAN
-(PICK_BY) is the method's point at T. "Matches" is frozen_values.py's rule: MRR@10 rounded DOWN to 2 decimals is
+(PICK_BY) is the method's point at T. "Matches" is plot_utils.matching's rule: MRR@10 rounded DOWN to 2 decimals is
 within T +/- TOL (0.01), so T = 0.15 takes every config from 0.14 to 0.16 (raw 0.140 ... 0.169). The picks are
 one point per method per T, joined by a line per method; at each T the fastest method's point is bigger, outlined and on top, the others plain.
 The terminal gets the same numbers as tables (a row per method, a column per T), then every pick's folder.
@@ -21,17 +21,17 @@ or from main.py:
 
 import math
 
-import frozen_values as fv
 import globals as g
 import load_results
 import fixed_sweep
+import plot_utils as pu
 
 # ======================================================================
 # CONFIG: WHAT IS PLOTTED
 # ======================================================================
 
 K = g.K_MAIN
-DATASETS = g.REBUTTAL_DATASETS
+DATASETS = g.PAPER_DATASETS
 METHODS = ['bins', 'tree', 'pacmann']   # None = g.METHOD_ORDER (Tiptoe / Coeus too)
 BINS_FILTER = {}                        # e.g. {'vec': 1}: only single-DB bins runs
 ROWS = ['wan_time']                     # y key of each panel row, e.g. ['wan_time', 'client_storage_mb']
@@ -199,12 +199,12 @@ LOG_POINTS = False
 def window_steps(t, dataset=None):
     """half-width of the match window round t, in units of 10^-DP"""
     scale, tol = TOL_SCALE.get(dataset), TOL_BY_DATASET.get(dataset, TOL)
-    return max(fv.rkey(tol, DP), fv.rkey((scale - 1) * t, DP)) if scale else fv.rkey(tol, DP)
+    return max(pu.rkey(tol, DP), pu.rkey((scale - 1) * t, DP)) if scale else pu.rkey(tol, DP)
 
 
 def candidates(runs, t, dataset=None):
-    steps, at = window_steps(t, dataset), fv.rkey(t, DP)
-    return [r for r in runs if abs(fv.rkey(r['mrr'], DP) - at) <= steps]
+    steps, at = window_steps(t, dataset), pu.rkey(t, DP)
+    return [r for r in runs if abs(pu.rkey(r['mrr'], DP) - at) <= steps]
 
 
 def pick(cands, y_key=None):
@@ -242,4 +242,4 @@ def make_plots(nested_data, datasets=None, rows=None, name=None):
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results(g.RESULTS_DIR, only_grid=False))   # every run, not only the current grid
+    make_plots(load_results.load_results(g.RESULTS_DIR))

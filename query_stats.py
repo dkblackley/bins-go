@@ -1,11 +1,10 @@
 """
-Per-query statistics computed next to the results, written back into each run's metadata.json, so the reviewer
-tables (plotting/reviewer_tables.py) only need metadata.json locally, not the per-query results*.json.
+Per-query statistics computed next to the results, written back into each run's metadata.json, so the summary
+tables (plotting/tables.py) only need metadata.json locally, not the per-query results*.json.
 
     python query_stats.py                                    # every k10 run under the default roots
     python query_stats.py --datasets msmarco scifact --workers 16
-    python query_stats.py --roots /scratch/dblackle/results_simulated --force
-    sbatch run_query_stats.slurm                             # the same on a compute node (see that file)
+    python query_stats.py --roots ../results_simulated --force
 
 For every <root>/<folder> (also <root>/h3_lf*/<folder>) of bins / tree / pacmann / tiptoe / coeus at k=10 that has a
 metadata.json and its ranking files, against the dataset's qrels (the same files main.go and confidence.py use):
@@ -15,7 +14,7 @@ metadata.json and its ranking files, against the dataset's qrels (the same files
                                (2000 resamples, seed 0, as plotting/confidence.py)
   QS_Recall, QS_Recall_CI95Lo/Hi   the same for Recall@10
   QS_Stale                     "true" when QS_MRR differs from metadata's MRR by more than 0.005 (the lists are from
-                               another run than the metadata): reviewer_tables.py then ignores these keys
+                               another run than the metadata): tables.py then ignores these keys
   QS_RecallBM25Rank1to10 / 11to1000 / Over1000, QS_NBM25Rank...   Recall@10 over the queries whose first relevant doc
                                is at that BM25 rank (needs <ranks-dir>/<dataset>_bm25_gold_rank.tsv from
                                cmd/plain_baselines -dump-ranks); skipped when there is no such file
@@ -26,17 +25,16 @@ Ranking files: MRR from results_reRank.json, except Tiptoe / Coeus, whose MRR is
 (results.json, plotting's MRR_FROM_PRE_RERANK); Recall always from results_reRank.json.
 
 With --sidecar-datasets (default scifact), also writes <folder>/query_scores.json = {"qids": [...], "rr": [...],
-"recall": [...]} (4 dp) for those datasets: reviewer_tables.py's held-out selection and paired tests need every
+"recall": [...]} (4 dp) for those datasets: tables.py's held-out selection and paired tests need every
 config's per-query scores, and these files are small (300 queries on SciFact).
 
 metadata.json is rewritten atomically (temp file + rename) with every existing key kept; folders whose
-metadata.json changed in the last --min-age seconds (a job may still be writing it) are skipped.
+metadata.json changed in the last --min-age seconds (a run may still be writing it) are skipped.
 """
 
 import argparse
 import glob
 import json
-import math
 import os
 import re
 import sys
@@ -48,12 +46,12 @@ import numpy as np
 
 VERSION = '1'
 K = 10
-ROOTS = ['/scratch/dblackle/results_simulated', '/scratch/dblackle/results']
-DATASETS_ROOT = os.environ.get('DATASETS_ROOT', '/scratch/dblackle/datasets')
+ROOTS = ['../results_simulated', '../results']
+DATASETS_ROOT = os.environ.get('DATASETS_ROOT', '../datasets')
 # as plotting/globals.py QRELS_FILES (relative to DATASETS_ROOT); others: <dataset>/qrels/test.tsv
 QRELS_FILES = {'msmarco': 'msmarco/qrels/qrels.dev.tsv', 'scifact': 'scifact/qrels/test.tsv'}
 PRE_RERANK_MRR = {'tiptoe', 'coeus'}
-NAME = re.compile(r'^(bins|tree|pacmann|tiptoe|coeus)_(?:vec\d_|text_|grid_)?([a-z0-9-]+?)_(?:k10_|c\d|b\d)')
+NAME = re.compile(r'^(bins|tree|pacmann|tiptoe|coeus)_(?:vec\d_|grid_)?([a-z0-9-]+?)_(?:k10_|c\d|b\d)')
 BUCKETS = [('1to10', 1, 10), ('11to1000', 11, 1000), ('Over1000', 1001, None)]
 BOOT, SEED, STALE_TOL = 2000, 0, 0.005
 
@@ -187,7 +185,7 @@ def main():
     ap.add_argument('--ranks-dir', default='baselines_out', help='where <dataset>_bm25_gold_rank.tsv live ('
                     'cmd/plain_baselines -dump-ranks); missing = no BM25-rank buckets')
     ap.add_argument('--sidecar-datasets', nargs='*', default=['scifact'])
-    ap.add_argument('--workers', type=int, default=int(os.environ.get('SLURM_CPUS_PER_TASK', os.cpu_count() or 1)))
+    ap.add_argument('--workers', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--min-age', type=float, default=600, help='skip metadata.json changed in the last N seconds')
     ap.add_argument('--force', action='store_true', help='recompute even when up to date')
     ap.add_argument('--dry-run', action='store_true', help='only count the folders it would look at')

@@ -60,8 +60,7 @@ func Init(base, tag string) (string, error) {
 	if err := os.Mkdir(dir, 0o755); err != nil { // Mkdir, not MkdirAll: fails if the name is somehow taken
 		return "", fmt.Errorf("noram: create %s: %w", dir, err)
 	}
-	owner := fmt.Sprintf("host=%s pid=%d slurm_job=%s_%s started=%s\n", host, os.Getpid(),
-		os.Getenv("SLURM_ARRAY_JOB_ID"), os.Getenv("SLURM_ARRAY_TASK_ID"), time.Now().Format(time.RFC3339))
+	owner := fmt.Sprintf("host=%s pid=%d started=%s\n", host, os.Getpid(), time.Now().Format(time.RFC3339))
 	if err := os.WriteFile(filepath.Join(dir, "owner"), []byte(owner), 0o644); err != nil {
 		return "", err
 	}
@@ -108,7 +107,7 @@ var (
 
 // StartPeakSampler starts tracking the peak RssAnon (once per process; later calls only set the file). With a file,
 // it also rewrites "<peak MB> <seconds since start>" there every 10 s, so a run that is killed (OOM, time limit)
-// still leaves how much heap it had reached and when, for the next memory estimate (slurm_common.sh).
+// still leaves how much heap it had reached and when.
 func StartPeakSampler(file string) {
 	mu.Lock()
 	if file != "" {
@@ -119,7 +118,7 @@ func StartPeakSampler(file string) {
 }
 
 // sampleAnon tracks the peak of RssAnon (heap, stacks: the memory that cannot be paged back to a file). The usual
-// peak RSS (VmHWM, /usr/bin/time, sacct MaxRSS) also counts the mmap'd file pages that happen to be resident, so
+// peak RSS (VmHWM) also counts the mmap'd file pages that happen to be resident, so
 // for a -noram run (or a tree run that mmaps its Cuckoo cache) it shows the job's memory limit, not what it needs.
 func sampleAnon() {
 	for tick := 0; ; tick++ {

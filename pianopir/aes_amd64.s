@@ -6,51 +6,8 @@
 
 #include "textflag.h"
 
-// func xor16(dst, a, b *byte)
-TEXT ·xor16(SB),4,$0
-	MOVQ dst+0(FP), AX
-	MOVQ a+8(FP), BX
-	MOVQ b+16(FP), CX
-	MOVUPS 0(BX), X0
-	MOVUPS 0(CX), X1
-	PXOR X1, X0
-	MOVUPS X0, 0(AX)
-	RET
-
-// func encryptAes128(xk *uint32, dst, src *byte)
-TEXT ·encryptAes128(SB),4,$0
-	MOVQ xk+0(FP), AX
-	MOVQ dst+8(FP), DX
-	MOVQ src+16(FP), BX
-	MOVUPS 0(AX), X1
-	MOVUPS 0(BX), X0
-	ADDQ $16, AX
-	PXOR X1, X0
-	MOVUPS 0(AX), X1
-	AESENC X1, X0
-	MOVUPS 16(AX), X1
-	AESENC X1, X0
-	MOVUPS 32(AX), X1
-	AESENC X1, X0
-	MOVUPS 48(AX), X1
-	AESENC X1, X0
-	MOVUPS 64(AX), X1
-	AESENC X1, X0
-	MOVUPS 80(AX), X1
-	AESENC X1, X0
-	MOVUPS 96(AX), X1
-	AESENC X1, X0
-	MOVUPS 112(AX), X1
-	AESENC X1, X0
-	MOVUPS 128(AX), X1
-	AESENC X1, X0
-	MOVUPS 144(AX), X1
-	AESENCLAST X1, X0
-	MOVUPS X0, 0(DX)
-	RET
-
 // func aes128MMO(xk *uint32, dst, src *byte)
-TEXT ·aes128MMO(SB),4,$0
+TEXT ·aes128MMO(SB),4,$0-24
 	MOVQ xk+0(FP), AX
 	MOVQ dst+8(FP), DX
 	MOVQ src+16(FP), BX
@@ -86,7 +43,7 @@ TEXT ·aes128MMO(SB),4,$0
 
 // func expandKeyAsm(key *byte, enc *uint32) {
 // Note that round keys are stored in uint128 format, not uint32
-TEXT ·expandKeyAsm(SB),4,$0
+TEXT ·expandKeyAsm(SB),4,$0-16
 	MOVQ key+0(FP), AX
 	MOVQ enc+8(FP), BX
 	MOVUPS (AX), X0
@@ -135,7 +92,7 @@ TEXT _expand_key_128<>(SB),4,$0
 TEXT ·xorSlices(SB), $0-56
     MOVQ dst+0(FP), SI         // Load pointer to dst slice
     MOVQ src+24(FP), DI        // Load pointer to src slice
-    MOVQ n+32(FP), CX          // Load number of elements to process into CX
+    MOVQ n+48(FP), CX          // Load number of elements to process into CX
 
     // Calculate the number of 256-bit chunks (4 uint64 elements per chunk)
     SHRQ $2, CX                // Divide CX by 4 because we process 4 elements per iteration

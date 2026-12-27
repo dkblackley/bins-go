@@ -86,7 +86,7 @@ def picks_for(nested_data, dataset, method, n=BEST_N, cost_key=sc.COST_KEY):
     return sc.select_with_reasons(runs, n=n, cost_key=cost_key, name=f'{method}/{dataset}')
 
 
-def print_dataset(dataset, per_method, columns):
+def print_dataset(dataset, per_method, columns, n=BEST_N, cost_key=sc.COST_KEY):
     label = g.DATASET_LABELS.get(dataset, dataset)
     head = ['#', 'why', 'config'] + [c[1] for c in columns] + ['src']
     rows = []
@@ -103,7 +103,7 @@ def print_dataset(dataset, per_method, columns):
         if isinstance(row, list):
             widths = [max(w, len(cell)) for w, cell in zip(widths, row)]
     line = '  '.join(h.rjust(w) if i > 2 else h.ljust(w) for i, (h, w) in enumerate(zip(head, widths)))
-    print(f"\n{'=' * len(line)}\n{label}  (best {BEST_N} per method, k={K}, picked on {sc.COST_KEY})\n{'=' * len(line)}")
+    print(f"\n{'=' * len(line)}\n{label}  (best {n} per method, k={K}, picked on {cost_key})\n{'=' * len(line)}")
     print(line)
     for row in rows:
         if row is None:
@@ -127,7 +127,7 @@ def best_configs(nested_data, datasets=None, n=BEST_N, cost_key=sc.COST_KEY, csv
         picked = [run for picks in per_method.values() for _, run, _ in picks]
         columns = [c for c in COLUMNS
                    if not DROP_EMPTY_COLUMNS or any(pu.is_number(r.get(c[0])) for r in picked)]
-        print_dataset(dataset, per_method, columns)
+        print_dataset(dataset, per_method, columns, n=n, cost_key=cost_key)
         for method, picks in per_method.items():
             for i, (reason, run, e) in enumerate(picks, 1):
                 csv_rows.append(dict(dataset=dataset, method=method, pick=i, reason=reason, config=run['config'],

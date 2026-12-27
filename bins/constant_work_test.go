@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dkblackley/bins-go/pianopir"
+	"pillar/pianopir"
 )
 
 func TestSelectBinIndicesPowerOfTwoChoicesAndCap(t *testing.T) {
-	defer func(m string, s bool) { pianopir.BatchMode = m; pianopir.Simulate = s }(pianopir.BatchMode, pianopir.Simulate)
+	defer func(s bool) { pianopir.Simulate = s }(pianopir.Simulate)
 	pianopir.Simulate = true
-	pianopir.BatchMode = pianopir.BatchModeDrop
 
 	const nBins, batch = 10000, 14
 	rawDB := make([][]uint64, nBins)
@@ -20,7 +19,6 @@ func TestSelectBinIndicesPowerOfTwoChoicesAndCap(t *testing.T) {
 	pir := pianopir.NewSimpleBatchPianoPIR(nBins, 2, 16, batch, rawDB, 20, 1)
 	pir.Preprocessing()
 
-	// 20 unique terms (> BatchSize=14) plus repeats must be deduplicated and capped at BatchSize=14.
 	terms := make([]string, 0, 25)
 	for i := 0; i < 20; i++ {
 		terms = append(terms, fmt.Sprintf("term_%d", i))
@@ -31,8 +29,6 @@ func TestSelectBinIndicesPowerOfTwoChoicesAndCap(t *testing.T) {
 		t.Fatalf("len(got) = %d; want public cap %d", len(got), batch)
 	}
 
-	// Compare 2-choice (dChoice=1) against single-choice (dChoice=0) over 200 synthetic 10-term queries:
-	// Power-of-Two-Choices should drop far fewer lookups under cap = 2.
 	pNum := int(pir.Config().PartitionNum)
 	capPer := pir.PartitionCap(batch)
 	drops1, drops2 := 0, 0
@@ -63,9 +59,8 @@ func TestSelectBinIndicesPowerOfTwoChoicesAndCap(t *testing.T) {
 }
 
 func TestPackStage2RoundEliminatesTopDrops(t *testing.T) {
-	defer func(m string, s bool) { pianopir.BatchMode = m; pianopir.Simulate = s }(pianopir.BatchMode, pianopir.Simulate)
+	defer func(s bool) { pianopir.Simulate = s }(pianopir.Simulate)
 	pianopir.Simulate = true
-	pianopir.BatchMode = pianopir.BatchModeDrop
 
 	const nDocs, batch, rounds = 10000, 100, 3
 	rawDB := make([][]uint64, nDocs)
@@ -75,7 +70,6 @@ func TestPackStage2RoundEliminatesTopDrops(t *testing.T) {
 	pir := pianopir.NewSimpleBatchPianoPIR(nDocs, 2, 16, batch, rawDB, 20, rounds)
 	pir.Preprocessing()
 
-	// 400 candidates across 3 rounds of batch=100 (total capacity 300, cap=2 per partition per round).
 	candidates := make([]uint64, 400)
 	for i := range candidates {
 		candidates[i] = uint64(i)
@@ -101,7 +95,6 @@ func TestPackStage2RoundEliminatesTopDrops(t *testing.T) {
 			got[roundDocs[k]] = true
 		}
 	}
-	// Every single one of the top 100 candidates should be retrieved (vs ~27% lost without packing).
 	top100Hits := 0
 	for i := uint64(0); i < 100; i++ {
 		if got[i] {

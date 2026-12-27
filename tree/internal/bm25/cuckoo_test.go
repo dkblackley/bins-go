@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	pianopir "github.com/dkblackley/bins-go/pir-old"
+	"pillar/pianopir"
 )
 
 func testCuckooSource(items int, valueBytes int, called *bool) cuckooSource {
@@ -115,7 +115,8 @@ func TestCuckooRowsThroughBatchPIR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pir := pianopir.NewSimpleBatchPianoPIR(table.SlotCount, table.EntryWords*8, 32, table.Data, 20)
+	pir := pianopir.NewFlatBatchPianoPIR(table.SlotCount, table.EntryWords*8, 32, table.Data, 20)
+	pir.SetNoDrop(true)
 	pir.Preprocessing()
 
 	indices := make([]uint64, 0, 32)

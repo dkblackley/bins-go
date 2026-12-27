@@ -5,7 +5,7 @@ Convert a downloaded retrieval dataset into the layout main.go expects (see GetD
     <out>/corpus.jsonl      {"_id", "title", "text"} one doc per line (no other fields, LoadCorpus rejects them)
     <out>/queries.jsonl     {"_id", "text"}          only queries with >= 1 relevant doc in the corpus
     <out>/qrels/test.tsv    query-id \t corpus-id \t score   (with header, like BEIR)
-    <out>/num_docs.txt      the -n value to pass to pir_app (the slurm scripts read it)
+    <out>/num_docs.txt      the -n value to pass to pir_app
     <out>/docid_map.tsv     new_id \t original_id   (only with --remap-ids, the default)
     <out>/stats.json
 
@@ -13,9 +13,8 @@ By default doc IDs are renumbered 0..N-1 in output order. That keeps the PIR ID 
 (StringsToUint64Grid pads every ID to the longest one) and the tree's docmap.bin needs integer IDs anyway.
 
 Formats
-  --format beir        <src>/corpus.jsonl[.gz], queries.jsonl[.gz], qrels/<split>.tsv   (NQ, HotpotQA, FEVER, ...)
+  --format beir        <src>/corpus.jsonl[.gz], queries.jsonl[.gz], qrels/<split>.tsv   (SciFact, NQ, FEVER)
   --format msmarco-v2  <src>/msmarco_v2_passage/msmarco_passage_*.gz, passv2_<split>_queries.tsv, passv2_<split>_qrels.tsv
-  --format miracl      <src>/miracl-corpus-v1.0-en/*.jsonl.gz, miracl-v1.0-en/{topics,qrels}/*-<split>.tsv
 
 Subsampling (e.g. MS MARCO v2 down to 100M, to match PACMANN's SIFT100M)
   --max-docs N keeps every doc that is relevant to some kept query, then fills up to N with a uniform random sample
@@ -88,29 +87,6 @@ def msmarco_v2_qrels(src, split):
     return read_qrels(first_existing(f"{src}/passv2_{split}_qrels.tsv"))
 
 
-def miracl_corpus(src):
-    files = sorted(glob.glob(f"{src}/miracl-corpus-v1.0-en/*.jsonl.gz")) or \
-        sorted(glob.glob(f"{src}/miracl-corpus-v1.0-en/*.jsonl"))
-    if not files:
-        sys.exit(f"No miracl-corpus-v1.0-en/*.jsonl(.gz) under {src}")
-    for fp in files:
-        with zopen(fp) as f:
-            for line in f:
-                d = json.loads(line)
-                yield d["docid"], d.get("title", "") or "", d.get("text", "") or ""
-
-
-def miracl_queries(src, split):
-    with open(first_existing(f"{src}/miracl-v1.0-en/topics/topics.miracl-v1.0-en-{split}.tsv")) as f:
-        for line in f:
-            qid, text = line.rstrip("\n").split("\t", 1)
-            yield qid, text
-
-
-def miracl_qrels(src, split):
-    return read_qrels(first_existing(f"{src}/miracl-v1.0-en/qrels/qrels.miracl-v1.0-en-{split}.tsv"))
-
-
 def query_length_stats(texts):
     """Whitespace word counts. The lexical side sees fewer terms (stopwords removed), so this is an upper bound."""
     if not texts:
@@ -144,7 +120,7 @@ def read_qrels(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--format", choices=["beir", "msmarco-v2", "miracl"], required=True)
+    ap.add_argument("--format", choices=["beir", "msmarco-v2"], required=True)
     ap.add_argument("--src", required=True, help="Downloaded dataset folder")
     ap.add_argument("--out", required=True, help="Output folder, e.g. ../datasets/nq")
     ap.add_argument("--split", default=None, help="qrels split (beir default: test, msmarco-v2 default: dev)")
@@ -172,10 +148,6 @@ def main():
         corpus = lambda: msmarco_v2_corpus(args.src)
         queries = list(msmarco_v2_queries(args.src, split))
         qrels = msmarco_v2_qrels(args.src, split)
-    else:
-        corpus = lambda: miracl_corpus(args.src)
-        queries = list(miracl_queries(args.src, split))
-        qrels = miracl_qrels(args.src, split)
 
     # ---- queries: keep the ones that have qrels (and optionally subsample them)
     q_order = [i for i, (qid, _) in enumerate(queries) if qid in qrels]

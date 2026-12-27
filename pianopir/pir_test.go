@@ -50,7 +50,7 @@ func TestPIRBasic(t *testing.T) {
 		DBSize:          DBSize,
 		ChunkSize:       ChunkSize,
 		SetSize:         SetSize,
-		ThreadNum:       ThreadNum,
+		ThreadNum:       uint64(DefaultThreadNum),
 		FailureProbLog2: 40,
 	}
 
@@ -126,6 +126,7 @@ func TestBatchPIRBasic(t *testing.T) {
 	}
 
 	PIR := NewSimpleBatchPianoPIR(DBSize, MaxDBEntrySize, DBEntrySize, BatchSize, rawDB, 40, BatchSize)
+	PIR.SetNoDrop(true)
 
 	// print the config of the PIR
 	config := PIR.Config()
@@ -295,6 +296,7 @@ func TestBatchPIRPerf(t *testing.T) {
 	}
 
 	PIR := NewSimpleBatchPianoPIR(DBSize, MaxDBEntrySize, DBEntrySize, BatchSize, rawDB, 40, BatchSize)
+	PIR.SetNoDrop(true)
 
 	// print the config of the PIR
 	config := PIR.Config()
@@ -304,7 +306,6 @@ func TestBatchPIRPerf(t *testing.T) {
 	t.Logf("Sub PIR config: %v\n", PIR.subPIR[0].Config())
 	t.Logf("Sub PIR primary hint num: %v\n", PIR.subPIR[0].client.primaryHintNum)
 	t.Logf("Sub PIR strorae %v MB\n", PIR.subPIR[0].LocalStorageSize()/1024/1024)
-	PIR.subPIR[0].client.PrintStorageBreakdown()
 
 	start := time.Now()
 	PIR.Preprocessing()
@@ -417,7 +418,9 @@ func TestXORPerf(t *testing.T) {
 
 	start = time.Now()
 
-	EntryXor(new_a, new_b)
+	for i := range new_a {
+		xorWords(new_a[i], new_b[i])
+	}
 	end = time.Now()
 	t.Logf("New XOR time = %v\n", end.Sub(start))
 
@@ -503,7 +506,7 @@ func TestPIRRepreprocessing(t *testing.T) {
 		DBSize:          DBSize,
 		ChunkSize:       ChunkSize,
 		SetSize:         SetSize,
-		ThreadNum:       ThreadNum,
+		ThreadNum:       uint64(DefaultThreadNum),
 		FailureProbLog2: 40,
 	}, rawDB)
 

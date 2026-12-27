@@ -25,11 +25,10 @@ REAL TIMINGS (default)
 ----------------------
 Every run is loaded from the simulated results as above. With g.REAL_TIMINGS (default on) its timing keys
 (TIMING_KEYS: total_time, preprocessing_time, maintenance_time, rerank_time, graph_generation_time, and their
-_bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS (a simulated
-x_bound / x_drop folder uses the real folder x, without the BatchPIR suffix, when there is no real x_bound), if that run
-says "Simulated": "false"; run['timing_source'] = 'real'. Nothing else comes from the real run. Configs without one
-keep NaN and are counted in MISSING_REAL_TIMINGS; require_real_timings(runs) raises MissingRealTimings for a table
-that must have them. Tiptoe / Coeus are never touched (quality and communication only).
+_bm25 / _vec / _s1.. splits) are then taken from the real run of the same folder in g.REAL_RESULTS_DIRS (an optional
+trailing _drop suffix is stripped when matching folders), if that run says "Simulated": "false";
+run['timing_source'] = 'real'. Nothing else comes from the real run. Configs without one keep NaN and are counted in
+MISSING_REAL_TIMINGS. Tiptoe / Coeus are never touched (quality and communication only).
 
 SERVER TIME IN WAN / LAN (off by default)
 -----------------------------------------
@@ -50,20 +49,8 @@ g.REAL_FALLBACK (default), or is left out (REAL_FALLBACK=0), counted in the log 
 on the simulated runs only, are copied onto the real runs of the same configs (g.RAGAS_FROM_SIMULATED). Tree folders in the old pre-November name format (tree_<d>_b.._r.._s.._L.._k10, or tree_grid_ without _c<N>:
 an older version of the method) are never taken as real runs. Tiptoe / Coeus get their source from the metadata, wherever they
 are stored: 'real' for the real Tiptoe protocol (no TiptoeSimulated) and for Coeus with opt2 server time
-(TotalAnswerTime), from run_me.sh REAL=1; 'simulated' otherwise. The real ones take their RAGAS scores from the
-simulated copy that run_tiptoe.slurm / run_coeus.slurm moved to results_simulated. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
+(TotalAnswerTime); 'simulated' otherwise. Every other dataset (msmarco-v2 and its subsets) keeps its simulated runs. If no REAL_RESULTS_DIRS folder
 exists, those datasets fall back to the simulated runs with a warning. REAL_DATASETS="" turns this off.
-
-CURRENT GRID FILTER
--------------------
-Off by default (since 2026-12-17: every folder of g.PIR_BATCH_MODE loads). With g.ONLY_CURRENT_GRID
-(ONLY_CURRENT_GRID=1, or pass only_grid=True), bins / pacmann / tree folders are only loaded when they are listed in
-g.CURRENT_GRID_FILE (plotting/current_grid.txt, with or without the _drop / _bound suffix): the configs run_me.sh's
-grids produced when plotting/save_current_grid.sh last ran. Older grids' leftovers and extras (tree_sweep_grid.sh
-SWEEP=lowmrr, there only to fill fixed MRR@10 values) are left out, so the regular plots stay readable. The fixed-MRR
-scripts (frozen_values.py, fixed_recall.py, plot_fixed_mrr.py) call load_results(only_grid=False)
-and get every run; main.py loads everything once and makes the filtered copy with current_grid_only(). Tiptoe and
-Coeus are never filtered. A missing grid file turns the filter off (with a warning).
 
 CLIENT STORAGE FILTER
 ---------------------
@@ -79,21 +66,17 @@ PILLAR-Tree on NQ).
 
 FOLDERS
 -------
-One folder per run, e.g. /scratch/dblackle/results/bins_vec0_msmarco_k10_bs100_dpb10/
-containing metadata.json (the only file read here), results.json,
-results_reRank.json, slurm_name.txt. Folders are created before the run
-finishes, so a folder without metadata.json is skipped (counted in the log).
+One folder per run, e.g. ../results/bins_vec0_msmarco_k10_bs1000000_dpb100/
+containing metadata.json (the only file read here), results.json, and
+results_reRank.json. Folders are created before the run finishes, so a folder
+without metadata.json is skipped (counted in the log).
 
     bins_vec{0|1}_{dataset}_k{K}_bs{BS}_dpb{DPB}[_vb{B}_vr{R}_ib{I}]
         _vb_vr_ib  vec0 client-storage sweep: embedding-DB batch, rounds, ID-DB batch (g.INCLUDE_VEC0_SWEEP;
                  run['vec_sweep'] is True for these, and pu.bins_sweep leaves them out of the bs/dpb ablations)
         vec0     two DBs: BM25 bins DB, then a separate embedding (Vec) DB  -> "2-stage"
         vec1     one single DB holding everything                           -> "1-stage"
-    bins_text_{dataset}_k{K}_bs{BS}_dpb{DPB}
-        text     one DB of compressed doc text, client BM25 re-rank (-text)  -> vec=2,
-                 loaded as more 'bins' runs (vec=2, config text_bs<BS>_dpb<DPB>), only with
-                g.INCLUDE_TEXT_BINS = True (default False: skipped)
-        dataset  msmarco | scifact
+        dataset  msmarco | scifact | nq | fever | msmarco-v2[-25m|-50m]
         k        documents returned per query in the final list (10 or 100)
         bs       bin size: number of entries in the DB (same as RealBinSize)
         dpb      docs per bin: documents returned by one entry, so the DB
@@ -211,15 +194,12 @@ import globals as g
 
 log = logging.getLogger('load')
 
-# bins_text_* = the -text mode (compressed doc text in one DB, client BM25 re-rank); parsed as vec=2
-# optional _vb<B>_vr<R>_ib<I>: the vec0 client-storage sweep (run_bins_*.slurm add_vec0_sweep: embedding-DB batch,
-# rounds, ID-DB batch, round-robin candidates)
-BINS_NAME = re.compile(r'^bins_(?:vec(?P<vec>\d)|(?P<text>text))_(?P<dataset>[a-z0-9-]+)_k(?P<k>10)_bs(?P<bs>\d+)_dpb(?P<dpb>\d+)'
-                       r'(?:_vb(?P<vb>\d+)_vr(?P<vr>\d+)_ib(?P<ib>\d+)(?:_mt(?P<mt>\d+))?)?$')
+# optional _vb<B>_vr<R>_ib<I>: the vec0 client-storage sweep (embedding-DB batch, rounds, ID-DB batch)
+BINS_NAME = re.compile(r'^bins_vec(?P<vec>\d)_(?P<dataset>[a-z0-9-]+)_k(?P<k>10)_bs(?P<bs>\d+)_dpb(?P<dpb>\d+)'
+                       r'(?:_vb(?P<vb>\d+)_vr(?P<vr>\d+)_ib(?P<ib>\d+))?$')
 PACMANN_NAME = re.compile(r'^pacmann_(?P<dataset>[a-z0-9-]+)_k(?P<k>10)_steps(?P<steps>\d+)_neighb(?P<neighb>\d+)$')
 TREE_NAME = re.compile(r'^tree_(?:(?P<grid>grid)_)?(?P<dataset>[a-z0-9-]+)_b(?P<b>\d+)_r(?P<r>\d+)_s(?P<s>\d+)_L(?P<L>\d+)(?:_q(?P<q>\d+))?(?:_c(?P<c>\d+))?_k(?P<k>10)$')
-# tree ablation (tree_ablation_grid.sh treeabl_out_dir; the same rule is in slurm_common.sh queued_dirs and
-# check_runs.sh). Not in PARSERS: the main loader skips these folders, load_tree_ablation() reads them.
+# tree ablation (tree_ablation_grid.sh treeabl_out_dir). Not in PARSERS: load_tree_ablation() reads them.
 TREEABL_NAME = re.compile(r'^treeabl_(?P<variant>[a-z0-9-]+)_(?P<dataset>[a-z0-9-]+)_b(?P<b>\d+)_r(?P<r>\d+)_s(?P<s>\d+)'
                           r'_L(?P<L>\d+)_q(?P<q>\d+)_c(?P<c>\d+)_k(?P<k>10)$')
 
@@ -352,30 +332,19 @@ def parse_bins(folder, meta):
         if not "k100" in folder:
             log.warning("%s: doesn't match bins_vec<0|1>_<dataset>_k<K>_bs<BS>_dpb<DPB>, skipping", folder)
         return None
-    if name['text'] and not g.INCLUDE_TEXT_BINS:
-        return None   # bins_text_* runs, see g.INCLUDE_TEXT_BINS
     run = parse_common(folder, meta, 'bins')
     if run is None:
         return None
 
-    vec = 2 if name['text'] else int(name['vec'])
+    vec = int(name['vec'])
     bs, dpb = int(name['bs']), int(name['dpb'])
-    tag = 'text' if vec == 2 else f'vec{vec}'
+    tag = f'vec{vec}'
     sweep = name['vb'] is not None
     if sweep and not g.INCLUDE_VEC0_SWEEP:
         return None
-    if name['mt'] is not None and not g.INCLUDE_MAXTERMS:
-        return None   # query-term sweep (-maxTerms): only query_terms_table.py reads it
     sweep_tag = f"_vb{name['vb']}_vr{name['vr']}_ib{name['ib']}" if sweep else ''
-    if name['mt'] is not None:
-        sweep_tag += f"_mt{name['mt']}"
-    # text runs (vec=2) are PILLAR-Bin configs like the others (config 'text_bs.._dpb..'); the bs/dpb ablations
-    # still keep them apart, since they always ask for vec=0 or vec=1
     run.update(method='bins', dataset=name['dataset'], k=int(name['k']),
                vec=vec, bs=bs, dpb=dpb, config=f'{tag}_bs{bs}_dpb{dpb}{sweep_tag}',
-               # vec0 sweep: the batching asked for (VecBatchSize in metadata is what was used: pir_app cuts a batch
-               # too big for the embedding DB) and how many candidates per query batch x rounds had no room for
-               max_terms=int(name['mt']) if name['mt'] is not None else None,
                queries_truncated=read_float(meta, 'QueriesTruncatedFrac'), query_terms_mean=read_float(meta, 'QueryTermsMean'),
                vec_sweep=sweep, vec_batch=read_float(meta, 'VecBatchSize'), vec_rounds=read_float(meta, 'VecRounds'),
                id_batch=read_float(meta, 'IDBatchSize'), vec_dropped=read_float(meta, 'VecDroppedPerQuery'),
@@ -403,14 +372,6 @@ def parse_bins(folder, meta):
         run[key + '_bm25'] = main[key]
         run[key + '_vec'] = second[key]
         run[key] = main[key] + second[key]
-
-    # est = estimate_client(meta, bs, vec, dpb)
-    # run['client_storage_mb_reported'] = run['client_storage_mb']
-    # run['client_storage_mb_bm25'] = est['client_mb_best']
-    # run['client_storage_mb_low'] = est['client_mb_low'] + run['client_storage_mb_vec']
-    # run['client_storage_mb'] = est['client_mb_low'] + run['client_storage_mb_vec']
-    # if not est['consistent']:
-    #     log.warning("%s: ClientStorageMB/CommCostPerBatchKB don't fit bs=%d, estimate is suspect", folder, bs)
     return run
 
 
@@ -488,8 +449,6 @@ def parse_tree(folder, meta):
         if est:
             run.update(est, preproc_source='tree refresh counts')
     run['pir_rounds'] = tree_pir_rounds(folder, meta, run['num_queries'])
-    if run['num_queries'] == 300:
-        run['maintenance_time'] = run['maintenance_time'] * 3.9
     return run
 
 
@@ -559,7 +518,7 @@ def parse_tiptoe(folder, meta):
                token_kb=read_float(meta, 'TiptoeTokenKBPerQuery'),
                offline_wan_time=read_seconds(meta, 'TiptoeOfflineWANTime') / run['num_queries'],
                offline_lan_time=read_seconds(meta, 'TiptoeOfflineLANTime') / run['num_queries'],
-               # real protocol run (pir_app_tiptoe, run_me.sh REAL=1) vs simulate_tiptoe.py, wherever it is stored
+               # real protocol run (pir_app_tiptoe) vs simulate_tiptoe.py, wherever it is stored
                _source='simulated' if str(meta.get('TiptoeSimulated', 'false')).lower() == 'true' else 'real')
     return run
 
@@ -611,7 +570,7 @@ def parse_coeus(folder, meta):
     f, tf = int(name['f']), name['tf'] or 'raw'
     run.update(method='coeus', dataset=name['dataset'], k=int(name['k']), f=f, tf=tf, config=f'f{f}_tf{tf}',
                pir_rounds=2,   # encrypted scoring, then metadata PIR
-               # with opt2 server time (run_me.sh REAL=1, run_coeus.slurm COEUS_TIMING=1) = a real run
+               # with opt2 server time = a real run
                _source='real' if 'TotalAnswerTime' in meta else 'simulated')
     return run
 
@@ -652,11 +611,10 @@ def _load_folder(folder, candidates):
         log.error("%s (%s): corrupted metadata.json (%s)", folder, results_dir, err)
         return 'bad_json', None, None
 
-    base, batch_mode = split_batch_mode(name)
-    run = PARSERS[method](base, meta)   # parsed without the _drop / _bound suffix: the same config keys in every mode
+    base = strip_drop_suffix(name)
+    run = PARSERS[method](base, meta)
     if run is None:
         return 'skipped', None, None
-    run['batch_mode'] = batch_mode
     # simulated runs write -1 for every timing they don't measure: NaN, not a negative per-query time
     for key, value in run.items():
         if isinstance(value, float) and value < 0:
@@ -665,29 +623,18 @@ def _load_folder(folder, candidates):
     return 'ok', run.get('method', method), run
 
 
-OLD_TREE_FORMAT_OK = re.compile(r'^tree_grid_.*_c\d+_k\d+$')   # the current tree folder format (with c = k_candidates)
+OLD_TREE_FORMAT_OK = re.compile(r'^tree_grid_.*_c\d+_k\d+$')   # current tree folder format (with c = k_candidates)
+_DROP_SUFFIX = re.compile(r'_drop$')
 
 
-BATCH_MODE_SUFFIX = re.compile(r'_(drop|bound)$')
-
-
-def split_batch_mode(name):
-    """(name without its BatchPIR mode suffix, mode): 'x_drop' -> ('x', 'drop'), 'x_bound' -> ('x', 'bound'), a name
-    without one is a max run (the default, slurm_common.sh PIR_BATCH_MODE). Works on 'h3_lf0.88/<name>' too."""
-    m = BATCH_MODE_SUFFIX.search(name)
-    return (name[:m.start()], m[1]) if m else (name, 'max')
-
-
-def wanted_batch_mode(folder):
-    """True if g.PIR_BATCH_MODE loads this folder (bins / pacmann / tree only; 'all' loads every mode)."""
-    if os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS + ('treeabl',):
-        return True
-    return g.PIR_BATCH_MODE == 'all' or split_batch_mode(folder)[1] == g.PIR_BATCH_MODE
+def strip_drop_suffix(name):
+    """Strip an optional trailing _drop suffix so canonical and legacy drop folder names parse identically."""
+    return _DROP_SUFFIX.sub('', name)
 
 
 def _folder_dataset(name):
     """dataset of a bins / pacmann / tree folder name, or None"""
-    name = split_batch_mode(name)[0]
+    name = strip_drop_suffix(name)
     for pattern in (BINS_NAME, PACMANN_NAME, TREE_NAME):
         m = pattern.match(name)
         if m:
@@ -710,8 +657,7 @@ def load_tree_ablation(results_dirs=None, datasets=None):
     """
     The tree ablation's runs (treeabl_* folders, tree_ablation_grid.sh), parsed by parse_tree: a list of run dicts
     with method 'treeabl', 'variant', 'candidate_recall', 'candidate_pool_size', the tree's per-query wan_time etc.
-    results_dirs default to g.SIMULATED_RESULTS_DIRS (the ablation is simulated); the first dir with a folder's
-    metadata.json wins. datasets: keep only these.
+    results_dirs default to g.SIMULATED_RESULTS_DIRS; the first dir with a folder's metadata.json wins.
     """
     runs, seen = [], set()
     for results_dir in (results_dirs or g.SIMULATED_RESULTS_DIRS):
@@ -719,9 +665,7 @@ def load_tree_ablation(results_dirs=None, datasets=None):
             log.warning("tree ablation: %s is not a folder, skipped", results_dir)
             continue
         for folder in _list_folders(results_dir):
-            if not wanted_batch_mode(folder):   # g.PIR_BATCH_MODE, as load_results
-                continue
-            name, batch_mode = split_batch_mode(os.path.basename(folder))
+            name = strip_drop_suffix(os.path.basename(folder))
             m = TREEABL_NAME.match(name)
             if not m or folder in seen or (datasets and m['dataset'] not in datasets):
                 continue
@@ -737,76 +681,24 @@ def load_tree_ablation(results_dirs=None, datasets=None):
             run = parse_tree(name, meta)
             if run is None:
                 continue
-            for key, value in run.items():   # simulated timings are -1: NaN
+            for key, value in run.items():
                 if isinstance(value, float) and value < 0:
                     run[key] = math.nan
-            run.update(folder=folder, results_dir=results_dir, source='simulated', batch_mode=batch_mode)
+            run.update(folder=folder, results_dir=results_dir, source='simulated')
             seen.add(folder)
             runs.append(run)
     return runs
 
 
-_GRID_CACHE = {}
-
-
-def current_grid(path=None):
-    """Folders (relative to a results dir, e.g. 'h3_lf0.88/tree_grid_...') of g.CURRENT_GRID_FILE, or None if the
-    file is missing (then nothing is filtered)."""
-    path = path or g.CURRENT_GRID_FILE
-    if path not in _GRID_CACHE:
-        if not os.path.exists(path):
-            log.warning("%s not found: current-grid filter off (bash plotting/save_current_grid.sh writes it)", path)
-            _GRID_CACHE[path] = None
-        else:
-            with open(path) as f:
-                _GRID_CACHE[path] = {line.rstrip('\n').split('\t')[2] for line in f
-                                     if line.strip() and not line.startswith('#')}
-    return _GRID_CACHE[path]
-
-
-def in_current_grid(folder, grid):
-    """True if `folder` is kept by the current-grid filter: not a grid method, or listed in `grid` (the file may name
-    it with its _drop / _bound suffix, as check_runs.sh does, or without)."""
-    return (grid is None or os.path.basename(folder).split('_', 1)[0] not in g.GRID_METHODS
-            or folder in grid or split_batch_mode(folder)[0] in grid)
-
-
-def current_grid_only(nested_data, grid=None):
-    """A copy of nested_data with only the current grid's bins / pacmann / tree runs (the run dicts are shared, not
-    copied). For main.py: load once with only_grid=False, give the fixed-MRR plots that, everything else this."""
-    grid = current_grid() if grid is None else grid
-    out, dropped = {}, Counter()
-    for method, per_dataset in nested_data.items():
-        out[method] = {}
-        for dataset, runs in per_dataset.items():
-            keep = [r for r in runs if in_current_grid(r['folder'], grid)]
-            dropped[method] += len(runs) - len(keep)
-            out[method][dataset] = keep
-    if sum(dropped.values()):
-        log.info("current-grid filter: left out %s (not in %s)",
-                 ', '.join(f'{n} {m}' for m, n in dropped.items() if n), g.CURRENT_GRID_FILE)
-    return out
-
-
 def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallback_simulated=None,
-                 filter_client=None, only_simulated=None, only_grid=None, server_time=None):
+                 filter_client=None, only_simulated=None, server_time=None):
     """
-    Reads every folder's metadata.json in `results_dirs` (one path, a list of
-    paths, or None for g.RESULTS_DIRS) with a thread pool. With fallback_simulated
-    (default g.FALLBACK_TO_SIMULATED), a config with no metadata.json there is read
-    from `simulated_dirs` (default g.SIMULATED_RESULTS_DIRS) instead; run['source']
-    says which. Loading is I/O-bound (many small file reads, often over a network
-    filesystem), so threads give a big speedup despite the GIL: it's released during
-    file I/O, and json.load / the parsers only hold it for the small compute part.
-    filter_client (default g.FILTER_CLIENT_STORAGE) drops the runs (every method) whose
-    client storage reaches the embedding DB size, see filter_client_storage().
-    only_simulated (default g.ONLY_SIMULATED) reads `simulated_dirs` and nothing else:
-    results_dirs is ignored (the Tiptoe/Coeus EXTRA_RESULTS_DIRS are still read), and a config with no simulated
-    run is simply missing (it never falls back to a real run).
-    only_grid (default g.ONLY_CURRENT_GRID) loads only the bins / pacmann / tree folders listed in
-    g.CURRENT_GRID_FILE, see CURRENT GRID FILTER in the module docstring.
-    server_time (default g.SERVER_TIME_IN_NET, off) adds the real per-query answer time to wan_time / lan_time and drops
-    runs without one, see include_server_time().
+    Reads every folder's metadata.json in `results_dirs` (one path, a list of paths, or None for g.RESULTS_DIRS)
+    with a thread pool. With fallback_simulated (default g.FALLBACK_TO_SIMULATED), a config with no metadata.json
+    there is read from `simulated_dirs` (default g.SIMULATED_RESULTS_DIRS) instead; run['source'] says which.
+    filter_client (default g.FILTER_CLIENT_STORAGE) drops runs whose client storage reaches the embedding DB size.
+    only_simulated (default g.ONLY_SIMULATED) reads `simulated_dirs` and baseline dirs only.
+    server_time (default g.SERVER_TIME_IN_NET, off) adds real per-query answer time to wan_time / lan_time.
     """
     if results_dirs is None:
         results_dirs = g.RESULTS_DIRS
@@ -820,7 +712,6 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
         simulated_dirs = [d for d in simulated_dirs.split(os.pathsep) if d]
     if only_simulated is None:
         only_simulated = g.ONLY_SIMULATED
-    # Tiptoe / Coeus (EXTRA_RESULTS_DIRS) are always simulated runs, so they're read in both modes
     extra = [d for d in g.EXTRA_RESULTS_DIRS if d not in results_dirs and d not in simulated_dirs]
     for d in extra:
         if not os.path.isdir(d):
@@ -846,11 +737,6 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     log.info("reading results from %s", ', '.join(f'{d} ({src})' for d, src in sources))
     nested_data = {method: {} for method in g.METHOD_ORDER}
 
-    grid = current_grid() if (g.ONLY_CURRENT_GRID if only_grid is None else only_grid) else None
-    off_grid = Counter()
-    # folder -> [(results_dir, source), ...] in priority order; each folder is loaded once, from the first of these
-    # with a metadata.json (a real run beats a simulated one; a real folder without metadata.json falls through)
-    other_mode = Counter()   # folders of another BatchPIR mode (g.PIR_BATCH_MODE)
     candidates = {}
     for results_dir, source in sources:
         if not os.path.isdir(results_dir):
@@ -858,40 +744,25 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
             continue
         is_extra = (results_dir, source) in extra_sources
         for folder in _list_folders(results_dir):
-            # a mixed extra folder (datasets/results) only gives its baselines, see g.EXTRA_METHODS
             if is_extra and g.EXTRA_METHODS and os.path.basename(folder).split('_', 1)[0] not in g.EXTRA_METHODS:
                 continue
-            if not wanted_batch_mode(folder):
-                other_mode[split_batch_mode(folder)[1]] += 1
-                continue
-            if not in_current_grid(folder, grid):
-                off_grid[os.path.basename(folder).split('_', 1)[0]] += 1
-                continue
             candidates.setdefault(folder, []).append((results_dir, source))
-    if other_mode:
-        log.info("PIR_BATCH_MODE=%s: left out %s", g.PIR_BATCH_MODE,
-                 ', '.join(f'{n} {m}-mode folders' for m, n in sorted(other_mode.items())))
-    if grid is not None:
-        log.info("current-grid filter (%s, %d configs): %s", g.CURRENT_GRID_FILE, len(grid),
-                 'skipped ' + ', '.join(f'{n} {m} folders not in it' for m, n in sorted(off_grid.items()))
-                 if off_grid else 'every bins / pacmann / tree folder is in it')
     if real_policy:   # REAL_DATASETS: real runs only there, simulated runs only elsewhere (grid methods)
         no_real, fallback = Counter(), Counter()
         for folder in list(candidates):
             name = os.path.basename(folder)
             method = name.split('_', 1)[0]
-            if method not in g.GRID_METHODS:   # Tiptoe / Coeus: real or not is read from the metadata (parse_tiptoe /
-                # parse_coeus); real dirs come first, so a real run beats the simulated copy run_*.slurm moved aside
+            if method not in g.GRID_METHODS:
                 candidates[folder] = list(dict.fromkeys((d, 'simulated') for d, _ in candidates[folder]))
                 continue
             want = 'real' if _folder_dataset(name) in g.REAL_DATASETS else 'simulated'
             keep = [c for c in candidates[folder] if c[1] == want]
-            if want == 'real' and method == 'tree' and not OLD_TREE_FORMAT_OK.search(name):
-                no_real['tree (old name format, not used)'] += 1   # pre-November tree method
+            if want == 'real' and method == 'tree' and not OLD_TREE_FORMAT_OK.search(strip_drop_suffix(name)):
+                no_real['tree (old name format, not used)'] += 1
                 del candidates[folder]
                 continue
             if not keep and want == 'real' and g.REAL_FALLBACK:
-                keep = [c for c in candidates[folder] if c[1] == 'simulated']   # no real run yet: the simulated one
+                keep = [c for c in candidates[folder] if c[1] == 'simulated']
                 if keep and os.path.exists(os.path.join(keep[0][0], folder, 'metadata.json')):
                     fallback[f"{method}/{_folder_dataset(name)}"] += 1
             if not keep:
@@ -912,8 +783,6 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
     no_metadata, bad_json, skipped = [], [], []
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        # pool.map yields results in `jobs` order even though workers finish
-        # out of order, so nested_data ends up built deterministically.
         for (folder, _), (status, method, run) in zip(
                 jobs, pool.map(lambda job: _load_folder(*job), jobs)):
             if status == 'not_dir':
@@ -931,8 +800,6 @@ def load_results(results_dirs=None, max_workers=32, simulated_dirs=None, fallbac
                 skipped.append(folder)
                 continue
             log.debug("loaded %s", folder)
-            if method == 'bins-text' and method not in g.METHOD_ORDER:   # g.TEXT_BINS = []
-                continue
             nested_data.setdefault(method, {}).setdefault(run['dataset'], []).append(run)
 
     if real_policy and g.RAGAS_FROM_SIMULATED:
@@ -963,19 +830,13 @@ TIMING_KEYS = ('total_time', 'preprocessing_time', 'maintenance_time', 'rerank_t
 MISSING_REAL_TIMINGS = {}   # 'method/dataset' -> folders with no usable real run (timings NaN)
 
 
-class MissingRealTimings(RuntimeError):
-    pass
-
-
 def is_timing_key(key):
     return any(key == k or key.startswith(k + '_') for k in TIMING_KEYS)
 
 
 def _real_timing_run(folder, method, real_dirs):
-    """the parsed real run of `folder` (first real dir that has it, "Simulated": "false"), or None. A simulated
-    folder with a BatchPIR suffix (x_bound / x_drop) takes its timings from the real run of the same folder name
-    without it (x: the real sweep has no suffix), unless a real x_bound / x_drop run exists."""
-    names = list(dict.fromkeys((folder, split_batch_mode(folder)[0])))
+    """Return the parsed real run for `folder` ("Simulated": "false"), stripping optional _drop suffix."""
+    names = list(dict.fromkeys((folder, strip_drop_suffix(folder))))
     for d, name in ((d, n) for n in names for d in real_dirs):
         p = os.path.join(d, name, 'metadata.json')
         if not os.path.exists(p):
@@ -984,9 +845,9 @@ def _real_timing_run(folder, method, real_dirs):
             meta = json.load(open(p))
         except ValueError:
             continue
-        if str(meta.get('Simulated', '')).lower() != 'false':   # simulated, or a pre-November run that doesn't say
+        if str(meta.get('Simulated', '')).lower() != 'false':
             continue
-        run = PARSERS[method](split_batch_mode(os.path.basename(name))[0], meta)
+        run = PARSERS[method](strip_drop_suffix(os.path.basename(name)), meta)
         if run:
             return run
     return None
@@ -1018,15 +879,6 @@ def attach_real_timings(nested_data, real_dirs=None):
     keys = sorted(set(got) | set(MISSING_REAL_TIMINGS))
     log.info("REAL_TIMINGS: timings from the real runs (%s) for %s", ', '.join(real_dirs),
              ', '.join(f"{k} {got[k]}/{got[k] + len(MISSING_REAL_TIMINGS.get(k, []))}" for k in keys) or 'no run')
-
-
-def require_real_timings(runs, what=''):
-    """raise MissingRealTimings (listing the folders) unless every run has real timings"""
-    missing = [r['folder'] for r in runs if r.get('method') in g.GRID_METHODS and r.get('timing_source') != 'real'
-               and r.get('source') != 'real']
-    if missing:
-        raise MissingRealTimings(f"{what or 'these runs'}: no real run (needed for compute / preprocessing time) for "
-                                 f"{len(missing)} config(s); run them with REAL=1: " + ', '.join(sorted(missing)))
 
 
 def ragas_from_simulated(nested_data, simulated_dirs):

@@ -1,6 +1,6 @@
 """
 The PILLAR-Bin ablation costs whose two datasets share a range (WAN, LAN,
-Compute, Data Sent), a 2x2 figure per sweep, in the look of plot_pareto_grid.py
+Compute, Data Sent), a 2x2 figure per sweep, using the shared layout helpers in plot_utils.py
 (its panel size, gaps, font sizes and evenly spaced ticks) with the legend of
 plot_bins_ablation_stacked.py:
 
@@ -17,9 +17,9 @@ or a tuple of them drawn on the same axes, told apart by line style
 the legend then gains a black line per style.
 
 Every y axis gets N_TICKS evenly spaced ticks with the first and the last on
-the ends of the axis (plot_pareto_grid.even_ticks), so no panel has a bare
+the ends of the axis (plot_utils.even_ticks), so no panel has a bare
 stretch above its top tick, and the costs carry their unit in each tick
-('1.3ms', '0.4MB') like plot_pareto_grid.py does.
+('1.3ms', '0.4MB') like plot_utils.unit_tick does.
 
 This replaces plot_bins_ablation.py, plot_bins_comm_vs_bs.py, plot_db_size.py
 and plot_bins_client_storage.py, which drew one small PDF per (sweep, metric).
@@ -31,7 +31,7 @@ from matplotlib.lines import Line2D
 
 import globals as g
 import load_results
-import plot_pareto_grid as pg
+import plot_utils as pg
 import plot_utils as pu
 
 K = g.K_ABLATION
@@ -137,10 +137,10 @@ X_TICKS = {'bs': None, 'dpb': [0, 250, 500]}   # more run into each other on the
 X_LIMS = {'dpb': (0, 500)}   # None/missing = fit the data
 X_LABELS = {'bs': 'Hash Table Size (log)', 'dpb': 'Docs per Bin'}   # else g.label()
 X_LABEL_EACH = False   # False: one x label under the whole figure (every panel shares the
-                       # sweep); True: one under every panel, as plot_pareto_grid.py does
+                       # sweep); True: one under every panel
 
 # ==========================================
-# THE FIGURE (sizes borrowed from plot_pareto_grid.py, so the two read alike;
+# THE FIGURE (defaults borrowed from plot_utils.py;
 # put numbers in place of the pg.* ones to tune this file on its own)
 # ==========================================
 

@@ -233,14 +233,3 @@ func (g GraphANNFrontend) SearchKNN(queryVector []float32, k int, maxStep int, p
 	}
 	return ret, stepRet
 }
-
-func (g *GraphANNFrontend) SearchKNNBatch(queryVectors [][]float32, k int, maxStep int, parallel int, benchmarking bool) ([][]int, [][]int) {
-	ret := make([][]int, len(queryVectors))
-	stepRet := make([][]int, len(queryVectors))
-	for i, queryVector := range queryVectors {
-		r, s := g.SearchKNN(queryVector, k, maxStep, parallel, benchmarking)
-		ret[i] = r
-		stepRet[i] = s
-	}
-	return ret, stepRet
-}

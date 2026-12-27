@@ -25,9 +25,11 @@ func randDB(n int, maxWords int, rng *rand.Rand) [][]uint64 {
 func TestPreprocessBlockedMatches(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	db := randDB(3000, 12, rng)
-	cfg := partitionConfig(3000, 12, 96, 20)
+	cfg := partitionConfig(3000, 12, 96, 20, 30, false)
 	c := NewPianoPIRClient(&cfg)
-	padded := c.Preprocessing(db)
+	srv := NewPianoPIRServer(&cfg, db)
+	c.Preprocessing(srv)
+	padded := srv.rawDB
 
 	wantP := DeepCopy2DUint64(c.primaryParity)
 	wantB := make([][][]uint64, len(c.backupParity))

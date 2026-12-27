@@ -13,7 +13,7 @@ does that):
   python tree/build_tree_artifacts.py --dataset-dir ../datasets/nq --out data/nq_tree --name nq \
       --B 16 32 64 --r 8 32 128 --s 4 8 16 --workers 32
 
-Output (what run_tree_pir_old.slurm reads):
+Output (read by `pir_app -t tree`):
   <out>/stage1_vocab.json                       term -> id (shared by every combo)
   <out>/stage1/B<B>_r<r>/{data,idmap}.bin       stage-1 DB (shared by every s)
   <out>/B<B>_r<r>_s<s>/layout.json, stage2/{data,idmap}.bin,
@@ -315,7 +315,7 @@ def write_reordered(args, T, idx, N, order):
     Stage 3 finds a doc's embedding by external ID (the docmap entry; tree bm25.InternalToExternal), so the .ids are
     the new docmap's IDs and row j is that doc's embedding from the base run's (maybe block-shuffled) file.
     Skipped (unless --force) when all three exist and are newer than doc_order.npy: then the base run's embeddings
-    are not read at all (msmarco's were deleted on hopper on 2026-12-04, after its k-means Stage 3 was written)."""
+    are not read at all)."""
     outs = [f"{T}/index/docmap.bin", f"{T}/stage3_doc.npy", f"{T}/stage3_doc.npy.ids"]
     if not args.force and all(os.path.exists(p) and os.path.getmtime(p) > os.path.getmtime(args.doc_order) for p in outs):
         print(f"docmap / stage3: {T} already has them for this order, kept (--force rewrites them)")

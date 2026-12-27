@@ -1,14 +1,13 @@
-module github.com/dkblackley/bins-go
+module pillar
 
 go 1.24.0
 
 require (
 	github.com/ahenzinger/tiptoe v0.0.0-20231001172502-ba7cae43ab86
 	github.com/ahenzinger/underhood v0.0.0-20230921190418-f053a81c6385
+	github.com/blevesearch/go-porterstemmer v1.0.3
 	github.com/blugelabs/bluge v0.2.2
-	github.com/evan176/hnswgo v0.0.0-20220622031020-39253a76f9e4
 	github.com/henrycg/simplepir v0.0.0-20230920020624-026ee7bd6783
-	github.com/kshard/fvecs v0.0.1
 	github.com/kshedden/gonpy v0.0.0-20210519231815-fa3c8dd8e59b
 	github.com/schollz/progressbar/v3 v3.18.0
 	github.com/sirupsen/logrus v1.9.3
@@ -19,7 +18,6 @@ require (
 	github.com/RoaringBitmap/roaring v1.9.4 // indirect
 	github.com/axiomhq/hyperloglog v0.2.5 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
-	github.com/blevesearch/go-porterstemmer v1.0.3 // indirect
 	github.com/blevesearch/mmap-go v1.0.4 // indirect
 	github.com/blevesearch/segment v0.9.1 // indirect
 	github.com/blevesearch/snowballstem v0.9.0 // indirect
@@ -46,5 +44,5 @@ require (
 // Tiptoe pins underhood at a pseudo-version whose timestamp does not match the commit; point at the same commit (f053a81c6385) with the correct timestamp.
 replace github.com/ahenzinger/underhood v0.0.0-20230921190418-f053a81c6385 => github.com/ahenzinger/underhood v0.0.0-20230922182337-f053a81c6385
 
-// Patched copy: Go >= 1.24 rejects methods on cgo types, which upstream simplepir defines (see third_party/README.md).
+// Patched copy: Go >= 1.24 rejects methods on cgo types, which upstream simplepir defines (see README.md).
 replace github.com/henrycg/simplepir => ./third_party/simplepir

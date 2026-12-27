@@ -1,50 +1,20 @@
- # first process all ms marco documents to vector embeddings
-# then use PCA to reduce dimensions to 192
-def load_documents(documents_path):
-    # documents_path is collection.tsv
-    documents = {}
-    with open(documents_path, 'r') as f:
-        for line in f:
-            docid, doctext = line.strip().split('\t', 1)
-            documents[docid] = doctext
-    return documents
-from tqdm import tqdm
-from sentence_transformers import SentenceTransformer
-import numpy as np
-import torch
-# def main(args):
-#     documents = load_documents(args.documents)
-#     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-#     model = SentenceTransformer('sentence-transformers/msmarco-MiniLM-L-6-v3', device=device)
-#     embeddings = {}
-#     # batching for efficiency
-#     batch_size = 2048
-#     docids = list(documents.keys())
-#     all_embeddings = []
-#     for i in tqdm(range(0, len(docids), batch_size)):
-#         batch_docids = docids[i:i+batch_size]
-#         batch_texts = [documents[docid] for docid in batch_docids]
-#         batch_embeddings = model.encode(batch_texts, convert_to_numpy=True)
-#         # for j, docid in enumerate(batch_docids):
-#         all_embeddings.extend(batch_embeddings)
-#     np.save(args.output, np.array(all_embeddings))
+# Embed documents with intfloat/e5-base-v2 and reduce dimensions from 768 to 192 with PCA.
 
-import numpy as np
-from numpy.lib.format import open_memmap
-from sentence_transformers import SentenceTransformer
-import torch
-import faiss
-from tqdm import tqdm
-
+import argparse
 import json
 import os
 import queue
 import sys
 import threading
 
-# Exit code when another job (e.g. the same embed queued on a second GPU partition) already finished this output.
-# Non-zero on purpose: the jobs that depend on THIS job (afterok) then never start, so two racing series don't both
-# launch their tree-db / grid jobs on the same files. datasets/README.md "Racing two GPU queues" has the details.
+import faiss
+import numpy as np
+import torch
+from numpy.lib.format import open_memmap
+from sentence_transformers import SentenceTransformer
+from tqdm import tqdm
+
+# Exit code when another process already finished this output.
 ALREADY_DONE = 3
 
 
@@ -79,35 +49,6 @@ def enable_fast_fp32():
     if os.environ.get('EMBED_TF32', '1') != '0':
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
-
-def iter_docs(path, batch_size=2048):
-    """Yields batches of documents, auto-detecting TSV vs JSONL."""
-    is_jsonl = path.endswith('.jsonl')
-    buf_ids, buf_txt = [], []
-
-    with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            if is_jsonl:
-                # Handle BEIR JSONL format
-                data = json.loads(line)
-                docid = data['_id']
-                title = data.get('title', '')
-                text = data.get('text', '')
-                doctext = f"passage: {title} {text}".strip()
-            else:
-                # Handle standard TSV format
-                docid, doctext = line.rstrip('\n').split('\t', 1)
-                doctext = f"passage: {doctext}"
-
-            buf_ids.append(docid)
-            buf_txt.append(doctext)
-
-            if len(buf_ids) == batch_size:
-                yield buf_ids, buf_txt
-                buf_ids, buf_txt = [], []
-
-    if buf_ids:
-        yield buf_ids, buf_txt
 
 def parse_line(line, is_jsonl):
     if is_jsonl:
@@ -312,7 +253,6 @@ def main(args):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     print(f"Using device: {device}")
     enable_fast_fp32()
-    # model = SentenceTransformer('sentence-transformers/msmarco-MiniLM-L-6-v3', device=device)
     model = SentenceTransformer('intfloat/e5-base-v2', device=device)
     model.eval()   # encode() does this itself; the prefetch path calls the model directly
     if args.fp16 and device == 'cuda':
@@ -335,8 +275,7 @@ def main(args):
     num_docs = args.num_docs if args.num_docs > 0 else (sum(raw_line_counts(raw)) if raw else count_lines(args.documents))
     print(f"Total documents: {num_docs:,}")
 
-    # Optional sharding (for 100M+ corpora): shard i of n embeds docs [lo, hi) into its own .npy. Merge the shards
-    # afterwards with datasets/merge_embed_shards.py.
+    # Optional sharding (for 100M+ corpora): shard i of n embeds docs [lo, hi) into its own .npy.
     per = (num_docs + args.num_shards - 1) // args.num_shards
     lo, hi = args.shard_id * per, min(num_docs, (args.shard_id + 1) * per)
     out_path = args.output
@@ -351,15 +290,11 @@ def main(args):
         return
 
     output_dim = pca.d_out
-    dtype = np.dtype(args.dtype)   # float16 halves the file; datasets/f16_to_f32.py widens it losslessly later
+    dtype = np.dtype(args.dtype)
     batch = 2048
 
-    # 2) Write into a per-job partial file and move it into place only when complete. The partial name carries
-    # EMBED_TAG (set per series by run_all.sh, else the slurm job id), so a job that is preempted + requeued, or
-    # resubmitted with the same tag, resumes from its last checkpoint instead of starting over.
-    tag = os.environ.get('EMBED_TAG') or os.environ.get('SLURM_JOB_ID') or 'local'
-    if os.environ.get('SLURM_ARRAY_TASK_ID') and not os.environ.get('EMBED_TAG'):
-        tag = f"{os.environ.get('SLURM_ARRAY_JOB_ID', tag)}_{os.environ['SLURM_ARRAY_TASK_ID']}"
+    # 2) Write into a partial file and rename into place only when complete so interrupted runs resume cleanly.
+    tag = os.environ.get('EMBED_TAG') or 'local'
     part_path = f"{out_path}.partial-{tag}.npy"
     part_ids, progress = part_path + '.ids', part_path + '.progress'
     total = hi - lo
@@ -431,7 +366,6 @@ def main(args):
 
 
 if __name__ == '__main__':
-    import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument('--documents', type=str, required=True,
                     help='collection.tsv, BEIR corpus.jsonl, or a raw MS MARCO v2 dir of msmarco_passage_*.gz')

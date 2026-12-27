@@ -43,8 +43,8 @@ import (
 	"github.com/kshedden/gonpy"
 	"github.com/sirupsen/logrus"
 
-	"github.com/dkblackley/bins-go/bins"
-	"github.com/dkblackley/bins-go/globals"
+	"pillar/bins"
+	"pillar/globals"
 )
 
 // Same network model as pianopir.netTime, so LAN/WAN numbers are comparable across methods.
@@ -125,13 +125,13 @@ func loadNpy(path string) ([][]float32, error) {
 	return out, nil
 }
 
-// MakeTiptoe loads the preprocessed Tiptoe corpus from config.BinsConf.TiptoeDir and builds both servers + the client.
+// MakeTiptoe loads the preprocessed Tiptoe corpus from cfg.Tiptoe.Dir and builds both servers + the client.
 func MakeTiptoe(cfg *globals.Args) *TiptoeSearch {
-	dir := cfg.BinsConf.TiptoeDir
+	dir := cfg.Tiptoe.Dir
 	if dir == "" {
 		logrus.Fatalf("-tiptoe-dir is required (output of baselines/tiptoe/preprocess_tiptoe.py)")
 	}
-	t := &TiptoeSearch{dir: dir, maxQueries: cfg.BinsConf.TiptoeMaxQueries}
+	t := &TiptoeSearch{dir: dir, maxQueries: cfg.MaxQueries}
 
 	raw, err := os.ReadFile(filepath.Join(dir, "tiptoe_meta.json"))
 	bins.Must(err)
@@ -144,7 +144,7 @@ func MakeTiptoe(cfg *globals.Args) *TiptoeSearch {
 	bins.Must(err)
 
 	t.conf = config.MakeConfig(dir, false /* text search */)
-	t.embHintMB, t.urlHintMB = cfg.BinsConf.TiptoeEmbHintMB, cfg.BinsConf.TiptoeURLHintMB
+	t.embHintMB, t.urlHintMB = cfg.Tiptoe.EmbHintMB, cfg.Tiptoe.URLHintMB
 	if uint64(t.meta.Dim) != t.conf.EMBEDDINGS_DIM() {
 		logrus.Fatalf("embedding dim %d != Tiptoe text dim %d", t.meta.Dim, t.conf.EMBEDDINGS_DIM())
 	}
@@ -173,9 +173,9 @@ func MakeTiptoe(cfg *globals.Args) *TiptoeSearch {
 	urlCorpus := corpus.ReadUrlsTxt(0, t.meta.NumClusters, t.conf)
 
 	t.embServer = new(protocol.Server)
-	t.embServer.PreprocessEmbeddingsFromCorpus(embCorpus, uint64(cfg.BinsConf.TiptoeEmbHintMB), t.conf)
+	t.embServer.PreprocessEmbeddingsFromCorpus(embCorpus, uint64(cfg.Tiptoe.EmbHintMB), t.conf)
 	t.urlServer = new(protocol.Server)
-	t.urlServer.PreprocessUrlsFromCorpus(urlCorpus, uint64(cfg.BinsConf.TiptoeURLHintMB))
+	t.urlServer.PreprocessUrlsFromCorpus(urlCorpus, uint64(cfg.Tiptoe.URLHintMB))
 
 	// Server DB size: embeddings are SlotBits-bit values, URLs are compressed bundles.
 	t.dbBytes = embCorpus.GetNumDocs()*embCorpus.GetEmbeddingSlots()*embCorpus.GetSlotBits()/8 +

@@ -7,7 +7,7 @@ package tiptoe
 import (
 	"time"
 
-	"github.com/dkblackley/bins-go/globals"
+	"pillar/globals"
 	"github.com/sirupsen/logrus"
 )
 

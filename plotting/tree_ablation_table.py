@@ -1,5 +1,5 @@
 """
-Tree ablation table (reviewer item 4): MRR@10, Recall@10 and candidate-pool recall of each PILLAR-Tree variant at
+Tree ablation table: MRR@10, Recall@10 and candidate-pool recall of each PILLAR-Tree variant at
 matched WAN latency, on MS MARCO, FEVER and SciFact, as a LaTeX (booktabs) table per dataset with the config and folder
 behind every cell listed under it.
 

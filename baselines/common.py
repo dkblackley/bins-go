@@ -22,13 +22,11 @@ DATASETS = {
                 "msmarco/msmarco_corpus_embed_f32.npy", "msmarco/msmarco_query_embed_f32.npy"),
     "scifact": ("scifact/corpus.jsonl", "scifact/queries.jsonl", "scifact/qrels/test.tsv",
                 "scifact/scifact_corpus_embed_f32.npy", "scifact/scifact_query_embed_f32.npy"),
-    "trec-covid": ("trec-covid/corpus.jsonl", "trec-covid/queries.jsonl", "trec-covid/qrels/test.tsv",
-                   "trec-covid/trec_corpus_embed_f32.npy", "trec-covid/trec_query_embed_f32.npy"),
 }
 
 
 def generic_layout(name):
-    """The layout datasets/prepare_dataset.py + embed.slurm write (nq, fever, msmarco-v2, ...), = GetDatasets' fallback."""
+    """The layout datasets/prepare_dataset.py + collection_preproc.py/query_preproc.py write (nq, fever, msmarco-v2, ...)."""
     return (f"{name}/corpus.jsonl", f"{name}/queries.jsonl", f"{name}/qrels/test.tsv",
             f"{name}/{name}_corpus_embed_f32.npy", f"{name}/{name}_query_embed_f32.npy")
 
@@ -40,27 +38,6 @@ def dataset_paths(root, name):
     if missing:
         raise SystemExit(f"dataset {name!r}: missing {', '.join(missing)} (run datasets/prepare_dataset.py + embed first)")
     return paths
-
-
-def num_docs(root, name):
-    """Corpus size without reading the corpus: num_docs.txt if prepare_dataset.py wrote one, else the embedding rows."""
-    f = os.path.join(root, name, "num_docs.txt")
-    if os.path.exists(f):
-        return int(open(f).read().split()[0])
-    return int(np.load(dataset_paths(root, name)["corpus_vec"], mmap_mode="r").shape[0])
-
-
-def load_corpus(path):
-    """[(doc_id, title, text)] in file order (row i == embedding row i)."""
-    docs = []
-    with open(path) as f:
-        for line in f:
-            if not line.strip():
-                continue
-            d = json.loads(line)
-            body = d.get("text") or d.get("abstract") or ""
-            docs.append((str(d.get("_id", "")), d.get("title", "") or "", body))
-    return docs
 
 
 def iter_corpus(path):

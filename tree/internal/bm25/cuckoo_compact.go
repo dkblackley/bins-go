@@ -193,15 +193,6 @@ func (table *CuckooTable) probes(key uint64) []uint64 {
 	return []uint64{first, second, third}
 }
 
-func (table *CuckooTable) rowEmpty(slot uint64) bool {
-	for _, w := range table.Data[slot*table.EntryWords : (slot+1)*table.EntryWords] {
-		if w != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // insertCompact is the random-walk Cuckoo insertion for the non-default
 // layouts. A fingerprint cannot be rehashed, so the full key of every
 // occupied slot is kept in keys while the table is built.

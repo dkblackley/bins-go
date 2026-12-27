@@ -115,10 +115,3 @@ func Round2BMWPrecomputed(
 
 	return hits
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

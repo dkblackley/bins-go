@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	pianopir "github.com/dkblackley/bins-go/pir-old"
 )
 
 type fixtureRow struct {
@@ -137,9 +135,9 @@ func TestStage1And2ConstantWorkDropWithPadding(t *testing.T) {
 		})
 	}
 	dataPath, idmapPath, vocabPath := writeCuckooFixture(t, directory, "cw_stage1", rows, vocab)
-	oldStrict, oldCW, oldDrop := StrictPIR, PIRConstantWork, pianopir.BatchDrop
-	StrictPIR, PIRConstantWork, pianopir.BatchDrop = true, true, true
-	defer func() { StrictPIR, PIRConstantWork, pianopir.BatchDrop = oldStrict, oldCW, oldDrop }()
+	oldStrict := StrictPIR
+	StrictPIR = true
+	defer func() { StrictPIR = oldStrict }()
 
 	db, err := NewStage1PIRDBWithCuckoo(dataPath, idmapPath, vocabPath, 4, true, 8, DefaultCuckooBuildConfig())
 	if err != nil {
@@ -150,13 +148,12 @@ func TestStage1And2ConstantWorkDropWithPadding(t *testing.T) {
 	// 1 real term + 7 padding terms: padding uses DummyRow so it never steals partition slots from "t0".
 	terms := []string{"t0", "__pir_padding_1__", "__pir_padding_2__", "__pir_padding_3__",
 		"__pir_padding_4__", "__pir_padding_5__", "__pir_padding_6__", "__pir_padding_7__"}
-	droppedBefore := pianopir.DroppedLookups.Load()
 	root := db.SumChildScoresAtLevel(0, terms, []int{1})
 	if got, want := root[1], []int{1, 2, 3, 4}; !equalInts(got, want) {
 		t.Fatalf("root scores=%v; want %v", got, want)
 	}
-	if got := pianopir.DroppedLookups.Load() - droppedBefore; got != 0 {
-		t.Fatalf("expected 0 dropped real lookups when 7/8 terms are padding, got %d", got)
+	if _, dropped := db.LookupStats(); dropped != 0 {
+		t.Fatalf("expected 0 dropped real lookups when 7/8 terms are padding, got %d", dropped)
 	}
 }
 

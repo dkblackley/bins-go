@@ -22,6 +22,7 @@ func TestTrimmedAccounting(t *testing.T) {
 		}
 	}
 	pir := NewSimpleBatchPianoPIR(n, maxWords, maxWords*8, 16, db, 20, 1)
+	pir.SetNoDrop(true)
 	pir.Preprocessing()
 
 	trim, pad := pir.LocalStorageSizeTrimmed(), pir.LocalStorageSize()

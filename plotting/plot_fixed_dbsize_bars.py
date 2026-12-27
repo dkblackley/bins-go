@@ -8,7 +8,7 @@ suggests the x axis is to scale.
 
 The picks are plot_fixed_dbsize.py's: on each dataset the target is T = FRACTION x the non-private REFERENCE score
 (baselines.json); RULE = 'match' (default) counts a config whose raw score is within T +/- TOL (T +/- TOL_FALLBACK only
-for a method with nothing there, frozen_values.matching); RULE = 'at_least' counts every config scoring >= T. Of those
+for a method with nothing there, plot_utils.matching); RULE = 'at_least' counts every config scoring >= T. Of those
 the lowest WAN is the method's bar (ties to the higher score). The bar look is plot_fixed_fraction.py's (its tick
 formatter, y ticks and save are reused, so its TICK_DP / Y_TOP settings apply here too; Y_TICKS is this file's).
 
@@ -26,13 +26,10 @@ import matplotlib.ticker as ticker
 from matplotlib.patches import Patch
 
 import fixed_sweep
-import frozen_values as fv
-import globals
 import globals as g
 import load_results
 import plot_fixed_fraction as pff
 import plot_utils as pu
-import working_rebuttal as wr
 
 # ======================================================================
 # CONFIG: WHAT IS PLOTTED
@@ -49,11 +46,11 @@ NEED = ['mrr', 'recall', 'wan_time']
 MIN_MRR = 0.01                       # drop grid-search leftovers whose rounded-down MRR@10 is below this
 
 SCORE = 'mrr'                        # 'recall' (Recall@10) or 'mrr' (MRR@10)
-FRACTION = 0.7                       # of the reference's score
+FRACTION = 0.64                       # of the reference's score
 REFERENCE = 'Dense'                  # baselines.json key: 'Dense' (exact dense), 'BM25', 'HybridRRF'
 RULE = 'match'                       # 'match': score within T +/- TOL (fallback TOL_FALLBACK); 'at_least': score >= T
-TOL = fv.TOL
-TOL_FALLBACK = fv.TOL_FALLBACK
+TOL = pu.TOL
+TOL_FALLBACK = pu.TOL_FALLBACK
 
 # ======================================================================
 # CONFIG: LOOK (defaults are plot_fixed_fraction.py's)
@@ -101,7 +98,7 @@ SCORE_LABEL = {'mrr': 'MRR@10', 'recall': 'Recall@10'}
 LEGEND = True
 LEGEND_ROWS = [[m for r in g.METHOD_LEGEND_ROWS for m in r]]   # every method on one line (None = g.METHOD_LEGEND_ROWS)
 LEGEND_SIZE = g.LEGEND_SIZE - 2                 # legend font size, this file only
-LEGEND_STYLE = {**globals.LEGEND_STYLE, 'fontsize': LEGEND_SIZE}
+LEGEND_STYLE = {**g.LEGEND_STYLE, 'fontsize': LEGEND_SIZE}
 LEGEND_LINE_GAP = g.METHOD_LEGEND_LINE_GAP
 
 FIG_NAME = 'fixed_dbsize_bars'
@@ -114,14 +111,14 @@ WRITE_FILES = g.WRITE_TEXT_FILES
 # ======================================================================
 
 def reference(d):
-    v = (wr.nonprivate(d) or {}).get(REFERENCE)
+    v = (pu.nonprivate(d) or {}).get(REFERENCE)
     if not isinstance(v, dict):
         return None
     return v.get(SCORE_LABEL[SCORE], v.get('MRR' if SCORE == 'mrr' else 'Recall'))
 
 
 def millions(d):
-    n, _ = wr.doc_count(d)
+    n, _ = pu.doc_count(d)
     return n / 1e6 if n else None
 
 
@@ -131,7 +128,7 @@ def candidates(runs, t):
         return [r for r in runs if r[SCORE] >= t - 1e-9], '>='
     if RULE != 'match':
         raise ValueError(f"RULE must be 'match' or 'at_least', not {RULE!r}")
-    cands, w = fv.matching(runs, t, SCORE, tol=TOL, fallback=TOL_FALLBACK)
+    cands, w = pu.matching(runs, t, SCORE, tol=TOL, fallback=TOL_FALLBACK)
     return cands, (f'±{w}' if w else '')
 
 
@@ -326,4 +323,4 @@ def make_plots(nested_data, rows=None, name=None):
 if __name__ == '__main__':
     g.setup_logging()
     g.setup_style()
-    make_plots(load_results.load_results(g.RESULTS_DIR, only_grid=False))   # every run, like the fixed-MRR scripts
+    make_plots(load_results.load_results(g.RESULTS_DIR))
